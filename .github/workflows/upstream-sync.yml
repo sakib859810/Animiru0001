@@ -1,0 +1,33 @@
+name: Upstream sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  propose-upstream:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: animiru-new-main
+          fetch-depth: 0
+      - name: Fetch upstream and create sync branch
+        run: |
+          git remote add upstream https://github.com/animiruorg/Animiru.git
+          git fetch upstream animiru-new-main
+          git checkout -B automation/upstream-sync
+          git merge --no-edit upstream/animiru-new-main
+      - uses: peter-evans/create-pull-request@v7
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          branch: automation/upstream-sync
+          base: animiru-new-main
+          title: "Upstream sync: animiru-new-main"
+          body: "Automated reviewable upstream sync proposal. Resolve conflicts and verify fork-specific changes before merging."
+          delete-branch: true

@@ -148,6 +148,9 @@ import kotlin.time.TimeSource
 
 class MainActivity : BaseActivity() {
 
+    // Vault session is process-local and starts locked on every Activity recreation.
+    private lateinit var vaultSecurity: eu.kanade.tachiyomi.util.vault.VaultSecurity
+
     private val graph: AppGraph by lazy { metroGraph() }
 
     @Inject private lateinit var preferences: BasePreferences
@@ -185,6 +188,28 @@ class MainActivity : BaseActivity() {
         registerSecureActivity(this)
     }
 
+    override fun onPause() {
+        // Set FLAG_SECURE before locking so Recents/screen-capture cannot snapshot a Vault surface.
+        if (::vaultSecurity.isInitialized && vaultSecurity.isUnlocked) {
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (::vaultSecurity.isInitialized) vaultSecurity.lock()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        if (::vaultSecurity.isInitialized) vaultSecurity.lock()
+        super.onStop()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Clear only on the foreground return, after the locked state is established.
+        if (::vaultSecurity.isInitialized && !vaultSecurity.isUnlocked) {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         graph.inject(this)
         val isLaunch = savedInstanceState == null
@@ -193,6 +218,9 @@ class MainActivity : BaseActivity() {
         val splashScreen = if (isLaunch) installSplashScreen() else null
 
         super.onCreate(savedInstanceState)
+        vaultSecurity = eu.kanade.tachiyomi.util.vault.VaultSecurity(applicationContext)
+        // Do not restore an unlocked state after process/activity recreation.
+        vaultSecurity.lock()
 
         lifecycleScope.launch {
             Migrator.awaitAndRelease()

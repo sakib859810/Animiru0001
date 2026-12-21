@@ -11,6 +11,7 @@ import eu.kanade.domain.source.service.SourcePreferences
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.extension.ExtensionManager
 import tachiyomi.domain.anime.interactor.GetAnime
+import tachiyomi.domain.category.repository.CategoryRepository
 import tachiyomi.domain.anime.interactor.NetworkToLocalAnime
 import tachiyomi.domain.source.service.SourceManager
 
@@ -24,6 +25,7 @@ class GlobalSearchViewModel(
     networkToLocalAnime: NetworkToLocalAnime,
     getAnime: GetAnime,
     preferences: SourcePreferences,
+    categoryRepository: CategoryRepository,
 ) : SearchViewModel(
     initialState = State(searchQuery = initialQuery),
     sourcePreferences = sourcePreferences,
@@ -32,6 +34,7 @@ class GlobalSearchViewModel(
     networkToLocalAnime = networkToLocalAnime,
     getAnime = getAnime,
     preferences = preferences,
+    categoryRepository = categoryRepository,
 ) {
 
     @AssistedFactory

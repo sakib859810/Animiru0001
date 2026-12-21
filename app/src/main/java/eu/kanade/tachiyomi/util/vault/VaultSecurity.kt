@@ -14,6 +14,7 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import tachiyomi.domain.vault.VaultCategoryVisibility
 
 /** Small-file vault primitives. Private content remains locked unless explicitly unlocked in memory. */
 class VaultSecurity(context: Context) {
@@ -21,7 +22,35 @@ class VaultSecurity(context: Context) {
     private val random = SecureRandom()
     private val lock = Any()
 
+    init {
+        VaultCategoryVisibility.setProtectedIds(readProtectedCategoryIds())
+        VaultCategoryVisibility.setUnlocked(sessionUnlocked)
+    }
+
     val isUnlocked: Boolean get() = sessionUnlocked
+
+    fun protectedCategoryIds(): Set<Long> = readProtectedCategoryIds()
+
+    fun setCategoryVaultProtected(categoryId: Long, protected: Boolean) = synchronized(lock) {
+        require(categoryId > 0L) { "System category cannot be Vault-Protected" }
+        val updated = readProtectedCategoryIds().toMutableSet().apply {
+            if (protected) add(categoryId) else remove(categoryId)
+        }
+        val data = updated.sorted().joinToString(",").toByteArray(Charsets.UTF_8)
+        prefs.edit().putString("protected_categories", encrypt(data)).commit()
+        data.fill(0)
+        VaultCategoryVisibility.setProtectedIds(updated)
+    }
+
+    private fun readProtectedCategoryIds(): Set<Long> {
+        val encoded = prefs.getString("protected_categories", null) ?: return emptySet()
+        val decoded = runCatching { decrypt(encoded) }.getOrNull() ?: return emptySet()
+        return try {
+            decoded.toString(Charsets.UTF_8).split(',').mapNotNull { it.toLongOrNull() }.toSet()
+        } finally {
+            decoded.fill(0)
+        }
+    }
 
     fun hasPin(): Boolean = prefs.contains("pin")
     fun biometricEnabled(): Boolean = prefs.getBoolean("biometric_enabled", false)
@@ -30,11 +59,12 @@ class VaultSecurity(context: Context) {
     fun disablePin() = synchronized(lock) {
         prefs.edit().remove("pin").remove("audit").putInt("failed_pins", 0).apply()
         sessionUnlocked = false
+        VaultCategoryVisibility.setUnlocked(false)
     }
 
     /** Stores a salted SHA-256 verifier inside an AES-GCM authenticated Keystore envelope. */
     fun setPin(pin: CharArray) = synchronized(lock) {
-        require(pin.size in 4..6 && pin.all(Char::isDigit)) { "PIN must contain four to six digits" }
+        require(pin.size in 4..6 && pin.all { it.isDigit() }) { "PIN must contain four to six digits" }
         val salt = ByteArray(32).also(random::nextBytes)
         val digest = pinDigest(pin, salt)
         val payload = ByteArray(salt.size + digest.size).also {
@@ -55,6 +85,7 @@ class VaultSecurity(context: Context) {
             val valid = MessageDigest.isEqual(expected, actual)
             if (valid) {
                 sessionUnlocked = true
+                VaultCategoryVisibility.setUnlocked(true)
                 appendAudit(VaultAuditEvent.Type.UNLOCK, "")
             } else {
                 prefs.edit().putInt("failed_pins", failedPinCount() + 1).apply()
@@ -68,11 +99,15 @@ class VaultSecurity(context: Context) {
     fun unlockWithBiometric(): Boolean {
         if (!biometricEnabled() || !hasPin()) return false
         sessionUnlocked = true
+        VaultCategoryVisibility.setUnlocked(true)
         appendAudit(VaultAuditEvent.Type.UNLOCK, "biometric")
         return true
     }
 
-    fun lock() { sessionUnlocked = false }
+    fun lock() {
+        sessionUnlocked = false
+        VaultCategoryVisibility.setUnlocked(false)
+    }
 
     fun failedPinCount(): Int = prefs.getInt("failed_pins", 0)
 

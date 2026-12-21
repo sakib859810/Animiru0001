@@ -7,12 +7,15 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
 import tachiyomi.core.common.util.lang.toLong
 import tachiyomi.data.Database
 import tachiyomi.data.subscribeToList
 import tachiyomi.domain.anime.model.AnimeCover
 import tachiyomi.domain.updates.model.UpdatesWithRelations
 import tachiyomi.domain.updates.repository.UpdatesRepository
+import tachiyomi.domain.vault.VaultCategoryVisibility
 import kotlin.time.Instant
 
 @Inject
@@ -27,7 +30,9 @@ class UpdatesRepositoryImpl(
         after: Instant,
         limit: Long,
     ): List<UpdatesWithRelations> {
-        return getUpdatesBySeenStatus(seen = seen, after = after, limit = limit).awaitAsList()
+        val rows = getUpdatesBySeenStatus(seen = seen, after = after, limit = limit).awaitAsList()
+        val hidden = protectedAnimeIds(rows.map { it.animeId }.distinct(), VaultCategoryVisibility.state.value.hiddenIds)
+        return rows.filterNot { it.animeId in hidden }
     }
 
     override fun subscribeAll(
@@ -41,7 +46,7 @@ class UpdatesRepositoryImpl(
         includedCategories: List<Long>,
         excludedCategories: List<Long>,
     ): Flow<List<UpdatesWithRelations>> {
-        return database.updatesViewQueries.getRecentUpdatesWithFilters(
+        val rows = database.updatesViewQueries.getRecentUpdatesWithFilters(
             after = after,
             limit = limit,
             // invert because unseen in Kotlin -> seen column in SQL
@@ -56,6 +61,11 @@ class UpdatesRepositoryImpl(
             excludedCategories = excludedCategories,
             mapper = ::mapUpdatesWithRelations,
         ).subscribeToList()
+        return combine(rows, VaultCategoryVisibility.state) { values, visibility -> values to visibility.hiddenIds }
+            .mapLatest { (values, hiddenIds) ->
+                val hiddenAnime = protectedAnimeIds(values.map { it.animeId }.distinct(), hiddenIds)
+                values.filterNot { it.animeId in hiddenAnime }
+            }
     }
 
     override fun subscribeWithSeen(
@@ -63,7 +73,19 @@ class UpdatesRepositoryImpl(
         after: Instant,
         limit: Long,
     ): Flow<List<UpdatesWithRelations>> {
-        return getUpdatesBySeenStatus(seen = seen, after = after, limit = limit).subscribeToList()
+        val rows = getUpdatesBySeenStatus(seen = seen, after = after, limit = limit).subscribeToList()
+        return combine(rows, VaultCategoryVisibility.state) { values, visibility -> values to visibility.hiddenIds }
+            .mapLatest { (values, hiddenIds) ->
+                val hiddenAnime = protectedAnimeIds(values.map { it.animeId }.distinct(), hiddenIds)
+                values.filterNot { it.animeId in hiddenAnime }
+            }
+    }
+
+    private suspend fun protectedAnimeIds(animeIds: List<Long>, protectedCategories: Set<Long>): Set<Long> {
+        if (animeIds.isEmpty() || protectedCategories.isEmpty()) return emptySet()
+        return database.categoryQueries.getCategoriesByAnimeIds(animeIds) { animeId, id, _, _, _, _ ->
+            animeId to id
+        }.awaitAsList().filter { (_, categoryId) -> categoryId in protectedCategories }.mapTo(mutableSetOf()) { it.first }
     }
 
     private fun getUpdatesBySeenStatus(seen: Boolean, after: Instant, limit: Long): Query<UpdatesWithRelations> {

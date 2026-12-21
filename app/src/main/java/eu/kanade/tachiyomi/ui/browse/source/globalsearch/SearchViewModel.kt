@@ -26,6 +26,8 @@ import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.interactor.NetworkToLocalAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.source.service.SourceManager
+import tachiyomi.domain.category.repository.CategoryRepository
+import tachiyomi.domain.vault.VaultCategoryVisibility
 import tachiyomi.source.local.isLocal
 
 abstract class SearchViewModel(
@@ -36,6 +38,7 @@ abstract class SearchViewModel(
     private val networkToLocalAnime: NetworkToLocalAnime,
     private val getAnime: GetAnime,
     private val preferences: SourcePreferences,
+    private val categoryRepository: CategoryRepository,
 ) : ViewModel() {
 
     val state: StateFlow<State>
@@ -49,6 +52,7 @@ abstract class SearchViewModel(
 
     private val coroutineDispatcher = Dispatchers.IO.limitedParallelism(5)
     private var searchJob: Job? = null
+    private val unfilteredResults = mutableMapOf<AnimeSource, List<Anime>>()
 
     private val enabledLanguages = sourcePreferences.enabledLanguages.get()
     private val disabledSources = sourcePreferences.disabledSources.get()
@@ -71,6 +75,14 @@ abstract class SearchViewModel(
         viewModelScope.launch {
             preferences.globalSearchFilterState.changes().collectLatest { onlyShowHasResults ->
                 state.update { it.copy(onlyShowHasResults = onlyShowHasResults) }
+            }
+        }
+        viewModelScope.launch {
+            VaultCategoryVisibility.state.collectLatest { visibility ->
+                val cached = synchronized(unfilteredResults) { unfilteredResults.toMap() }
+                cached.forEach { (source, titles) ->
+                    updateItem(source, SearchItemResult.Success(filterVaultProtected(titles, visibility.hiddenIds)))
+                }
             }
         }
     }
@@ -166,10 +178,12 @@ abstract class SearchViewModel(
                             source.getSearchAnime(1, query, source.getFilterList())
                         }
 
-                        val titles = page.animes
+                        val savedTitles = page.animes
                             .map { it.toDomainAnime(source.id) }
                             .distinctBy { it.url }
                             .let { networkToLocalAnime(it) }
+                        synchronized(unfilteredResults) { unfilteredResults[source] = savedTitles }
+                        val titles = filterVaultProtected(savedTitles, VaultCategoryVisibility.state.value.hiddenIds)
 
                         if (isActive) {
                             updateItem(source, SearchItemResult.Success(titles))
@@ -183,6 +197,12 @@ abstract class SearchViewModel(
             }
                 .awaitAll()
         }
+    }
+
+    private suspend fun filterVaultProtected(titles: List<Anime>, hiddenIds: Set<Long>): List<Anime> {
+        if (hiddenIds.isEmpty() || titles.isEmpty()) return titles
+        val categories = categoryRepository.getCategoriesByAnimeIds(titles.map { it.id })
+        return titles.filterNot { anime -> categories[anime.id].orEmpty().any { it.id in hiddenIds } }
     }
 
     private fun updateItems(items: Map<AnimeSource, SearchItemResult>) {

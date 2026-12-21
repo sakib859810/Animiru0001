@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.ui.category
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.util.fastMap
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -23,6 +26,8 @@ fun CategoryScreen() {
     val viewModel = metroViewModel<CategoryViewModel>()
 
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val vault = remember(context) { eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext) }
+    var protectedIds by remember { mutableStateOf(vault.protectedCategoryIds()) }
 
     if (state is CategoryScreenState.Loading) {
         LoadingScreen()
@@ -38,6 +43,12 @@ fun CategoryScreen() {
         onClickDelete = { viewModel.showDialog(CategoryDialog.Delete(it)) },
         // AY -->
         onClickHide = viewModel::hideCategory,
+        vaultProtectedCategoryIds = protectedIds,
+        onToggleVaultProtection = { category ->
+            val next = category.id !in protectedIds
+            vault.setCategoryVaultProtected(category.id, next)
+            protectedIds = vault.protectedCategoryIds()
+        },
         // <-- AY
         onChangeOrder = viewModel::changeOrder,
         navigateUp = navigator::pop,

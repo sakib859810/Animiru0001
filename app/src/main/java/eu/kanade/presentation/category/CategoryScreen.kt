@@ -37,6 +37,8 @@ fun CategoryScreen(
     // AY -->
     onClickHide: (Category) -> Unit,
     // <-- AY
+    vaultProtectedCategoryIds: Set<Long>,
+    onToggleVaultProtection: (Category) -> Unit,
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
     navigateUp: () -> Unit,
@@ -73,6 +75,8 @@ fun CategoryScreen(
             // AY -->
             onClickHide = onClickHide,
             // <-- AY
+            vaultProtectedCategoryIds = vaultProtectedCategoryIds,
+            onToggleVaultProtection = onToggleVaultProtection,
             onClickDelete = onClickDelete,
             onChangeOrder = onChangeOrder,
         )
@@ -88,6 +92,8 @@ private fun CategoryContent(
     // AY -->
     onClickHide: (Category) -> Unit,
     // <-- AY
+    vaultProtectedCategoryIds: Set<Long>,
+    onToggleVaultProtection: (Category) -> Unit,
     onClickDelete: (Category) -> Unit,
     onChangeOrder: (Category, Int) -> Unit,
 ) {
@@ -125,6 +131,8 @@ private fun CategoryContent(
                     // AY -->
                     onHide = { onClickHide(category) },
                     // <-- AY
+                    vaultProtected = category.id in vaultProtectedCategoryIds,
+                    onToggleVaultProtection = { onToggleVaultProtection(category) },
                     onDelete = { onClickDelete(category) },
                 )
             }

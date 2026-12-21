@@ -12,6 +12,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.Delete
 import mihon.icons.materialsymbols.rounded.DragHandle
@@ -32,6 +34,8 @@ fun ReorderableCollectionItemScope.CategoryListItem(
     // AY -->
     onHide: () -> Unit,
     // <-- AY
+    vaultProtected: Boolean,
+    onToggleVaultProtection: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -79,6 +83,15 @@ fun ReorderableCollectionItemScope.CategoryListItem(
                 },
             )
             // <-- AY
+            IconButton(
+                onClick = onToggleVaultProtection,
+                enabled = !category.isSystemCategory,
+                modifier = Modifier.semantics {
+                    contentDescription = if (vaultProtected) "Remove Vault protection" else "Mark Vault-Protected"
+                },
+            ) {
+                Text(if (vaultProtected) "🔒" else "🔓")
+            }
             IconButton(onClick = onDelete) {
                 Icon(
                     imageVector = MaterialSymbols.Rounded.Delete,

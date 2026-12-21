@@ -9,7 +9,9 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import tachiyomi.domain.vault.VaultCategoryVisibility
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.atStartOfDayIn
 import kotlinx.datetime.toLocalDateTime
@@ -80,11 +82,16 @@ class AnimeRepositoryImpl(
     // <-- AM
 
     override suspend fun getLibraryAnime(): List<LibraryAnime> {
+        val hiddenIds = VaultCategoryVisibility.state.value.hiddenIds
         return database.libraryViewQueries.library(AnimeMapper::mapLibraryAnime).awaitAsList()
+            .filterNot { row -> row.categories.any(hiddenIds::contains) }
     }
 
     override fun getLibraryAnimeAsFlow(): Flow<List<LibraryAnime>> {
-        return database.libraryViewQueries.library(AnimeMapper::mapLibraryAnime).subscribeToList()
+        val rows = database.libraryViewQueries.library(AnimeMapper::mapLibraryAnime).subscribeToList()
+        return combine(rows, VaultCategoryVisibility.state) { library, visibility ->
+            library.filterNot { row -> row.categories.any(visibility.hiddenIds::contains) }
+        }
     }
 
     override fun getFavoritesBySourceId(sourceId: Long): Flow<List<Anime>> {

@@ -7,6 +7,8 @@ import dev.zacsweers.metro.ContributesBinding
 import dev.zacsweers.metro.Inject
 import dev.zacsweers.metro.SingleIn
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.mapLatest
 import logcat.LogPriority
 import tachiyomi.core.common.util.system.logcat
 import tachiyomi.data.Database
@@ -15,6 +17,7 @@ import tachiyomi.domain.history.model.History
 import tachiyomi.domain.history.model.HistoryUpdate
 import tachiyomi.domain.history.model.HistoryWithRelations
 import tachiyomi.domain.history.repository.HistoryRepository
+import tachiyomi.domain.vault.VaultCategoryVisibility
 
 @Inject
 @SingleIn(AppScope::class)
@@ -24,12 +27,25 @@ class HistoryRepositoryImpl(
 ) : HistoryRepository {
 
     override fun getHistory(query: String): Flow<List<HistoryWithRelations>> {
-        return database.historyViewQueries.history(query, HistoryMapper::mapHistoryWithRelations).subscribeToList()
+        val rows = database.historyViewQueries.history(query, HistoryMapper::mapHistoryWithRelations).subscribeToList()
+        return combine(rows, VaultCategoryVisibility.state) { values, visibility -> values to visibility.hiddenIds }
+            .mapLatest { (values, hiddenIds) ->
+                val protectedAnime = protectedAnimeIds(values.map { it.animeId }.distinct(), hiddenIds)
+                values.filterNot { it.animeId in protectedAnime }
+            }
     }
 
     override suspend fun getLastHistory(): HistoryWithRelations? {
-        return database.historyViewQueries.getLatestHistory(HistoryMapper::mapHistoryWithRelations)
-            .awaitAsOneOrNull()
+        val row = database.historyViewQueries.getLatestHistory(HistoryMapper::mapHistoryWithRelations).awaitAsOneOrNull()
+            ?: return null
+        return row.takeUnless { row.animeId in protectedAnimeIds(listOf(row.animeId), VaultCategoryVisibility.state.value.hiddenIds) }
+    }
+
+    private suspend fun protectedAnimeIds(animeIds: List<Long>, protectedCategories: Set<Long>): Set<Long> {
+        if (animeIds.isEmpty() || protectedCategories.isEmpty()) return emptySet()
+        return database.categoryQueries.getCategoriesByAnimeIds(animeIds) { animeId, id, _, _, _, _ ->
+            animeId to id
+        }.awaitAsList().filter { (_, categoryId) -> categoryId in protectedCategories }.mapTo(mutableSetOf()) { it.first }
     }
 
     override suspend fun getHistoryByAnimeId(animeId: Long): List<History> {

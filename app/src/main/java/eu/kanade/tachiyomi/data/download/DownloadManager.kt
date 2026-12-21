@@ -33,6 +33,8 @@ import tachiyomi.i18n.aniyomi.AYMR
 import tachiyomi.source.local.io.Format
 import tachiyomi.source.local.io.LocalSourceFileSystem
 import tachiyomi.source.local.isLocal
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
+import tachiyomi.domain.vault.VaultCategoryVisibility
 
 /**
  * This class is used to manage episode downloads in the application. It must be instantiated once
@@ -56,6 +58,8 @@ class DownloadManager(
     private val downloader: Downloader,
     private val pendingDeleter: DownloadPendingDeleter,
 ) {
+
+    private val vaultSecurity by lazy { VaultSecurity(context.applicationContext) }
 
     val queueState
         get() = downloader.queueState
@@ -107,6 +111,11 @@ class DownloadManager(
     suspend fun startDownloadNow(episodeId: Long) {
         // If not in queue try to start a new download
         val toAdd = getQueuedDownloadOrNull(episodeId) ?: downloadFromEpisodeId(episodeId) ?: return
+        val protectedIds = vaultSecurity.protectedCategoryIds()
+        if (getCategories.await(toAdd.anime.id).any { it.id in protectedIds }) {
+            if (!vaultSecurity.hasPin()) return
+            vaultSecurity.addPendingVaultEpisodeIds(listOf(episodeId))
+        }
         downloader.updateQueue { queue ->
             val (existing, others) = queue.partition { it.episode.id == episodeId }
             listOf(existing.firstOrNull() ?: toAdd) + others
@@ -153,9 +162,17 @@ class DownloadManager(
         alt: Boolean = false,
         video: Video? = null,
         // <-- AY
+        isVaultTarget: Boolean = false,
     ) {
+        val categoryIds = getCategories.await(anime.id).mapTo(mutableSetOf()) { it.id }
+        val autoVault = categoryIds.any(VaultCategoryVisibility.state.value.protectedIds::contains)
         // AY -->
         val filteredEpisodes = getEpisodesToDownload(episodes)
+        val targetVaultIds = if (isVaultTarget || autoVault) filteredEpisodes.map { it.id } else emptyList()
+        if (targetVaultIds.isNotEmpty()) {
+            if (!vaultSecurity.hasPin()) return
+            vaultSecurity.addPendingVaultEpisodeIds(targetVaultIds)
+        }
         if (downloader.queueEpisodes(anime, filteredEpisodes, autoStart, alt, video)) {
             startDownloads()
         }
@@ -215,13 +232,16 @@ class DownloadManager(
      * @param anime the anime of the episodes.
      */
     fun getDownloadedEpisodeIds(episodes: List<Episode>, anime: Anime): Set<Long> {
-        return cache.getDownloadedEpisodeIds(
+        val downloaded = cache.getDownloadedEpisodeIds(
             episodes,
             // AM -->
             anime.ogTitle,
             // <-- AM
             anime.source,
         )
+        if (vaultSecurity.isUnlocked) return downloaded
+        val hiddenIds = vaultSecurity.pendingVaultEpisodeIds() + vaultSecurity.vaultRecords().map { it.episodeId }
+        return downloaded - hiddenIds
     }
 
     /**
@@ -238,7 +258,11 @@ class DownloadManager(
         episodeUrl: String,
         animeTitle: String,
         sourceId: Long,
+        episodeId: Long? = null,
     ): Boolean {
+        if (episodeId != null && !vaultSecurity.isUnlocked && episodeId in (vaultSecurity.pendingVaultEpisodeIds() + vaultSecurity.vaultRecords().map { it.episodeId })) {
+            return false
+        }
         return cache.isEpisodeDownloaded(episodeName, episodeScanlator, episodeUrl, animeTitle, sourceId)
     }
 

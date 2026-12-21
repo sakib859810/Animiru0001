@@ -1074,16 +1074,54 @@ class AnimeViewModel(
         video: Video? = null,
         // <-- AY
     ) {
-        if (successState == null) return
-        val startNowId = if (startNow) episodes.singleOrNull()?.id ?: return else null
-
+        val anime = successState?.anime ?: return
         viewModelScope.launch {
-            // The queueing outlives the screen, the add to library prompt doesn't
+            val protectedIds = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext).protectedCategoryIds()
+            val isProtected = getCategories.await(anime.id).any { it.id in protectedIds }
+            val security = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
+            if (isProtected) {
+                if (!security.hasPin()) {
+                    dialog.value = Dialog.SetVaultPin(episodes, startNow, video)
+                } else {
+                    enqueueDownload(episodes, startNow, video, isVaultTarget = true)
+                }
+            } else {
+                dialog.value = Dialog.ChooseDownloadDestination(episodes, startNow, video)
+            }
+        }
+    }
+
+    fun chooseDownloadDestination(episodes: List<Episode>, startNow: Boolean, video: Video?, vaultTarget: Boolean) {
+        val security = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
+        if (vaultTarget && !security.hasPin()) {
+            dialog.value = Dialog.SetVaultPin(episodes, startNow, video)
+        } else {
+            dialog.value = null
+            enqueueDownload(episodes, startNow, video, vaultTarget)
+        }
+    }
+
+    fun setVaultPinAndQueue(pin: String, episodes: List<Episode>, startNow: Boolean, video: Video?) {
+        val security = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
+        runCatching { security.setPin(pin.toCharArray()) }
+            .onSuccess { dialog.value = null; enqueueDownload(episodes, startNow, video, true) }
+            .onFailure { dialog.value = Dialog.SetVaultPin(episodes, startNow, video, "PIN must contain four to six digits") }
+    }
+
+    private fun enqueueDownload(episodes: List<Episode>, startNow: Boolean, video: Video?, isVaultTarget: Boolean) {
+        val startNowId = if (startNow) episodes.singleOrNull()?.id ?: return else null
+        val anime = successState?.anime ?: return
+        if (isVaultTarget) {
+            eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
+                .addPendingVaultEpisodeIds(episodes.map { it.id })
+        }
+        viewModelScope.launch {
+            // The queueing outlives the screen, the add to library prompt doesn't.
             appScope.launch {
                 if (startNowId != null) {
                     downloadManager.startDownloadNow(startNowId)
                 } else {
-                    downloadEpisodes(episodes)
+                    downloadManager.downloadEpisodes(anime, episodes, true, video = video, isVaultTarget = isVaultTarget)
                 }
             }.join()
             if (startNowId == null) toggleAllSelection(false)
@@ -1095,9 +1133,7 @@ class AnimeViewModel(
                     actionLabel = context.stringResource(MR.strings.action_add),
                     withDismissAction = true,
                 )
-                if (result == SnackbarResult.ActionPerformed && !isFavorited) {
-                    toggleFavorite()
-                }
+                if (result == SnackbarResult.ActionPerformed && !isFavorited) toggleFavorite()
             }
         }
     }
@@ -1847,6 +1883,8 @@ class AnimeViewModel(
     // Track sheet - end
 
     sealed interface Dialog {
+        data class ChooseDownloadDestination(val episodes: List<Episode>, val startNow: Boolean, val video: Video?) : Dialog
+        data class SetVaultPin(val episodes: List<Episode>, val startNow: Boolean, val video: Video?, val error: String = "") : Dialog
         data class ChangeCategory(
             val anime: Anime,
             val initialSelection: List<CheckboxState<Category>>,

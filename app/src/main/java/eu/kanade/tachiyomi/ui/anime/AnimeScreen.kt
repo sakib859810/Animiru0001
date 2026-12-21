@@ -4,6 +4,12 @@ import android.content.Context
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -323,6 +329,7 @@ fun AnimeScreen(
     )
 
     var showScanlatorsDialog by remember { mutableStateOf(false) }
+    var vaultPinInput by remember { mutableStateOf("") }
 
     val onDismissRequest = {
         viewModel.dismissDialog()
@@ -337,6 +344,52 @@ fun AnimeScreen(
     }
     when (val dialog = successState.dialog) {
         null -> {}
+        is AnimeViewModel.Dialog.ChooseDownloadDestination -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissDialog,
+                title = { Text("Download destination") },
+                text = { Text("Choose where to save the selected episode${if (dialog.episodes.size == 1) "" else "s"}.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.chooseDownloadDestination(dialog.episodes, dialog.startNow, dialog.video, vaultTarget = false)
+                    }) { Text("Normal Download") }
+                },
+                dismissButton = {
+                    androidx.compose.foundation.layout.Row {
+                        TextButton(onClick = viewModel::dismissDialog) { Text("Cancel") }
+                        TextButton(onClick = {
+                            viewModel.chooseDownloadDestination(dialog.episodes, dialog.startNow, dialog.video, vaultTarget = true)
+                        }) { Text("Save to Locked Vault") }
+                    }
+                },
+            )
+        }
+        is AnimeViewModel.Dialog.SetVaultPin -> {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissDialog,
+                title = { Text("Set Privacy Vault PIN") },
+                text = {
+                    androidx.compose.foundation.layout.Column {
+                        Text("Create a 4–6 digit PIN before saving this download to the Vault.")
+                        OutlinedTextField(
+                            value = vaultPinInput,
+                            onValueChange = { vaultPinInput = it.filter { char -> char.isDigit() }.take(6) },
+                            label = { Text("Vault PIN") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                        )
+                        if (dialog.error.isNotBlank()) Text(dialog.error)
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        viewModel.setVaultPinAndQueue(vaultPinInput, dialog.episodes, dialog.startNow, dialog.video)
+                        vaultPinInput = ""
+                    }) { Text("Create PIN & Download") }
+                },
+                dismissButton = { TextButton(onClick = viewModel::dismissDialog) { Text("Cancel") } },
+            )
+        }
         AnimeViewModel.Dialog.RemoveFromLibrary -> {
             RemoveAnimeDialog(
                 onDismissRequest = onDismissRequest,

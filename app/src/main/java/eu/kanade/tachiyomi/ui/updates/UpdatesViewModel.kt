@@ -259,6 +259,7 @@ class UpdatesViewModel(
                     update.ogAnimeTitle,
                     // <-- AM (CUSTOM_INFORMATION)
                     update.sourceId,
+                    episodeId = update.episodeId,
                 )
                 val downloadState = when {
                     activeDownload != null -> activeDownload.status

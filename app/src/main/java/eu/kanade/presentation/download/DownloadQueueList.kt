@@ -42,6 +42,9 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalContext
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
+import tachiyomi.domain.vault.VaultCategoryVisibility
 import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.ui.download.DownloadQueueSection
@@ -70,7 +73,17 @@ fun DownloadQueueList(
     onCancelSeries: (Download) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val visibility by VaultCategoryVisibility.state.collectAsState()
+    val context = LocalContext.current
+    val vault = remember(context) { VaultSecurity(context.applicationContext) }
+    val hiddenVaultIds = remember(visibility.unlocked, sections) {
+        if (visibility.unlocked) emptySet() else vault.pendingVaultEpisodeIds() + vault.vaultRecords().map { it.episodeId }
+    }
     val sectionsState = remember { sections.toMutableStateList() }
+    val displaySections = sectionsState.mapNotNull { section ->
+        val visibleDownloads = section.downloads.filterNot { it.episode.id in hiddenVaultIds }
+        section.takeIf { visibleDownloads.isNotEmpty() }?.copy(downloads = visibleDownloads)
+    }
     // While a section is dragged its downloads are hidden, so it moves past whole sections
     var isSectionDragging by remember { mutableStateOf(false) }
     // While a download is dragged only its own section's rows can be swapped with it
@@ -131,8 +144,8 @@ fun DownloadQueueList(
         onReorder(sectionsState.flatMap { it.downloads })
     }
 
-    val firstDownload = sectionsState.firstOrNull()?.downloads?.firstOrNull()
-    val lastDownload = sectionsState.lastOrNull()?.downloads?.lastOrNull()
+    val firstDownload = displaySections.firstOrNull()?.downloads?.firstOrNull()
+    val lastDownload = displaySections.lastOrNull()?.downloads?.lastOrNull()
 
     LazyColumn(
         modifier = modifier
@@ -141,7 +154,7 @@ fun DownloadQueueList(
         state = lazyListState,
         contentPadding = contentPadding,
     ) {
-        sectionsState.forEach { section ->
+        displaySections.forEach { section ->
             item(key = section.key) {
                 ReorderableItem(reorderableState, section.key, enabled = draggingSectionId == null) { isDragging ->
                     DownloadQueueHeader(

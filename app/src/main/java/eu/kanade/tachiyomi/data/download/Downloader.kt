@@ -79,7 +79,9 @@ import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.i18n.aniyomi.AYMR
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
 import java.io.BufferedReader
+import java.io.File
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlin.time.Duration.Companion.milliseconds
@@ -438,6 +440,20 @@ class Downloader(
         // on disk that is still queued, and downloading it again would save a second copy next to it
         if (animeDir.findFile("$episodeDirname.mkv") != null || animeDir.findFile(episodeDirname) != null) {
             animeDir.findFile(episodeDirname + TMP_DIR_SUFFIX)?.delete()
+            val existingDir = animeDir.findFile(episodeDirname)
+            val completedExisting = existingDir ?: animeDir.findFile("$episodeDirname.mkv")
+            try {
+                if (completedExisting != null && sealIfPendingVault(download, completedExisting)) {
+                    download.status = Download.State.DOWNLOADED
+                    return
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                logcat(LogPriority.ERROR, error)
+                download.status = Download.State.ERROR
+                notifier.onError(error.message, download.episode.name, download.anime.title, download.anime.id)
+                return
+            }
             cache.addEpisode(episodeDirname, animeDir, download.anime)
             download.status = Download.State.DOWNLOADED
             return
@@ -478,7 +494,9 @@ class Downloader(
             tmpDir.renameTo(episodeDirname)
             // <-- AY
 
-            cache.addEpisode(episodeDirname, animeDir, download.anime)
+            val completedDir = animeDir.findFile(episodeDirname)
+            val sealed = completedDir != null && sealIfPendingVault(download, completedDir)
+            if (!sealed) cache.addEpisode(episodeDirname, animeDir, download.anime)
 
             DiskUtil.createNoMediaFile(tmpDir, context)
 
@@ -490,6 +508,26 @@ class Downloader(
             download.status = Download.State.ERROR
             notifier.onError(error.message, download.episode.name, download.anime.title, download.anime.id)
         }
+    }
+
+    private fun sealIfPendingVault(download: Download, completedEpisodeDir: UniFile): Boolean {
+        val vault = VaultSecurity(context.applicationContext)
+        if (download.episode.id !in vault.pendingVaultEpisodeIds()) return false
+        val media = if ("video" in completedEpisodeDir.type.orEmpty()) {
+            completedEpisodeDir
+        } else {
+            completedEpisodeDir.listFiles().orEmpty().firstOrNull { "video" in it.type.orEmpty() }
+        } ?: throw IllegalStateException("Completed Vault download has no media file")
+        val path = media.filePath ?: throw IllegalStateException("Cannot access completed download file")
+        vault.sealCompletedMedia(
+            source = File(path),
+            animeId = download.anime.id,
+            episodeId = download.episode.id,
+            episodeTitle = download.episode.name,
+        )
+        completedEpisodeDir.listFiles().orEmpty().forEach { it.delete() }
+        completedEpisodeDir.delete()
+        return true
     }
 
     // AY -->

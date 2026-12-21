@@ -17,7 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 import tachiyomi.domain.vault.VaultCategoryVisibility
 
 /** Small-file vault primitives. Private content remains locked unless explicitly unlocked in memory. */
-class VaultSecurity(context: Context) {
+class VaultSecurity(private val context: Context) {
     private val prefs: SharedPreferences = context.getSharedPreferences("vault_secure", Context.MODE_PRIVATE)
     private val random = SecureRandom()
     private val lock = Any()
@@ -50,6 +50,28 @@ class VaultSecurity(context: Context) {
         } finally {
             decoded.fill(0)
         }
+    }
+
+    fun pendingVaultEpisodeIds(): Set<Long> = readLongSet("pending_episode_ids")
+
+    fun addPendingVaultEpisodeIds(ids: Collection<Long>) = synchronized(lock) {
+        writeLongSet("pending_episode_ids", pendingVaultEpisodeIds() + ids)
+    }
+
+    fun removePendingVaultEpisodeId(id: Long) = synchronized(lock) {
+        writeLongSet("pending_episode_ids", pendingVaultEpisodeIds() - id)
+    }
+
+    private fun readLongSet(prefKey: String): Set<Long> {
+        val encoded = prefs.getString(prefKey, null) ?: return emptySet()
+        val bytes = runCatching { decrypt(encoded) }.getOrNull() ?: return emptySet()
+        return try { bytes.toString(Charsets.UTF_8).split(',').mapNotNull { it.toLongOrNull() }.toSet() } finally { bytes.fill(0) }
+    }
+
+    private fun writeLongSet(prefKey: String, values: Set<Long>) {
+        val bytes = values.sorted().joinToString(",").toByteArray(Charsets.UTF_8)
+        prefs.edit().putString(prefKey, encrypt(bytes)).commit()
+        bytes.fill(0)
     }
 
     fun hasPin(): Boolean = prefs.contains("pin")
@@ -148,6 +170,80 @@ class VaultSecurity(context: Context) {
             raf.seek(0); raf.write(buffer); buffer.fill(0)
         }
         key.fill(0)
+    }
+
+    /** Seal an already completed file; never call this on a temporary/resumable download. */
+    @Synchronized
+    fun sealCompletedMedia(source: File, animeId: Long, episodeId: Long, episodeTitle: String): VaultMediaRecord {
+        check(hasPin()) { "Create a Vault PIN before sealing media" }
+        require(source.isFile && source.length() > 0L)
+        val directory = File(context.filesDir, "vault_media").apply { mkdirs() }
+        File(directory, ".nomedia").takeIf { !it.exists() }?.writeBytes(ByteArray(0))
+        val destination = newVaultFile(directory)
+        val fileId = destination.nameWithoutExtension
+        val extension = source.extension.lowercase().take(12)
+        try {
+            source.inputStream().buffered().use { input ->
+                destination.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
+            }
+            val credential = credentialMaterial()
+            try { obfuscateHeader(destination, credential) } finally { credential.fill(0) }
+            val record = VaultMediaRecord(fileId, animeId, episodeId, episodeTitle, extension, destination.length())
+            saveVaultRecord(record)
+            if (!source.delete()) {
+                removeVaultRecord(record.numericFileId)
+                error("Could not remove the original completed download")
+            }
+            runCatching { removePendingVaultEpisodeId(episodeId) }
+            runCatching { appendAudit(VaultAuditEvent.Type.DOWNLOAD_COMPLETED, episodeTitle) }
+            return record
+        } catch (error: Throwable) {
+            destination.delete()
+            throw error
+        }
+    }
+
+    fun vaultRecords(): List<VaultMediaRecord> {
+        val encoded = prefs.getString("vault_media_records", null) ?: return emptyList()
+        val bytes = runCatching { decrypt(encoded) }.getOrNull() ?: return emptyList()
+        return try {
+            bytes.toString(Charsets.UTF_8).lineSequence().mapNotNull { line ->
+                val fields = line.split('|', limit = 6)
+                if (fields.size != 6) return@mapNotNull null
+                val title = runCatching { String(Base64.decode(fields[3], Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull() ?: return@mapNotNull null
+                runCatching { VaultMediaRecord(fields[0], fields[1].toLong(), fields[2].toLong(), title, fields[4], fields[5].toLong()) }.getOrNull()
+            }.toList()
+        } finally { bytes.fill(0) }
+    }
+
+    private fun removeVaultRecord(fileId: String) = synchronized(lock) {
+        val bytes = vaultRecords().filterNot { it.numericFileId == fileId }.map { record ->
+            val encodedTitle = Base64.encodeToString(record.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            listOf(record.numericFileId, record.animeId, record.episodeId, encodedTitle, record.originalExtension, record.fileSize).joinToString("|")
+        }.joinToString("\n").toByteArray(Charsets.UTF_8)
+        prefs.edit().putString("vault_media_records", encrypt(bytes)).commit()
+        bytes.fill(0)
+    }
+
+    private fun saveVaultRecord(record: VaultMediaRecord) = synchronized(lock) {
+        val current = vaultRecords().filterNot { it.episodeId == record.episodeId }
+        val title = Base64.encodeToString(record.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val line = listOf(record.numericFileId, record.animeId, record.episodeId, title, record.originalExtension, record.fileSize).joinToString("|")
+        val bytes = (current.map { old ->
+            val oldTitle = Base64.encodeToString(old.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            listOf(old.numericFileId, old.animeId, old.episodeId, oldTitle, old.originalExtension, old.fileSize).joinToString("|")
+        } + line).joinToString("\n").toByteArray(Charsets.UTF_8)
+        prefs.edit().putString("vault_media_records", encrypt(bytes)).commit()
+        bytes.fill(0)
+    }
+
+    private fun credentialMaterial(): ByteArray {
+        val verifier = prefs.getString("pin", null) ?: error("Vault PIN is not configured")
+        return decrypt(verifier)
+    }
+
+    private fun recordAuditIfUnlocked(type: VaultAuditEvent.Type, detail: String) {
+        if (isUnlocked) appendAudit(type, detail)
     }
 
     /** Numeric-only opaque vault filename; caller must keep the ID-to-content map encrypted. */

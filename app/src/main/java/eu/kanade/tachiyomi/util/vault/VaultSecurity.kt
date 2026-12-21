@@ -21,15 +21,20 @@ class VaultSecurity(context: Context) {
     private val random = SecureRandom()
     private val lock = Any()
 
-    @Volatile
-    var isUnlocked: Boolean = false
-        private set
+    val isUnlocked: Boolean get() = sessionUnlocked
 
     fun hasPin(): Boolean = prefs.contains("pin")
+    fun biometricEnabled(): Boolean = prefs.getBoolean("biometric_enabled", false)
+    fun setBiometricEnabled(enabled: Boolean) { prefs.edit().putBoolean("biometric_enabled", enabled).apply() }
+
+    fun disablePin() = synchronized(lock) {
+        prefs.edit().remove("pin").remove("audit").putInt("failed_pins", 0).apply()
+        sessionUnlocked = false
+    }
 
     /** Stores a salted SHA-256 verifier inside an AES-GCM authenticated Keystore envelope. */
     fun setPin(pin: CharArray) = synchronized(lock) {
-        require(pin.size >= 4) { "PIN must contain at least four digits" }
+        require(pin.size in 4..6 && pin.all(Char::isDigit)) { "PIN must contain four to six digits" }
         val salt = ByteArray(32).also(random::nextBytes)
         val digest = pinDigest(pin, salt)
         val payload = ByteArray(salt.size + digest.size).also {
@@ -48,25 +53,41 @@ class VaultSecurity(context: Context) {
             val expected = decoded.copyOfRange(32, decoded.size)
             val actual = pinDigest(pin, salt)
             val valid = MessageDigest.isEqual(expected, actual)
-            if (valid) isUnlocked = true
+            if (valid) {
+                sessionUnlocked = true
+                appendAudit(VaultAuditEvent.Type.UNLOCK, "")
+            } else {
+                prefs.edit().putInt("failed_pins", failedPinCount() + 1).apply()
+                appendAudit(VaultAuditEvent.Type.FAILED_PIN, "")
+            }
             salt.fill(0); expected.fill(0); actual.fill(0)
             valid
         } finally { decoded.fill(0); pin.fill('\u0000') }
     }
 
-    fun lock() { isUnlocked = false }
+    fun unlockWithBiometric(): Boolean {
+        if (!biometricEnabled() || !hasPin()) return false
+        sessionUnlocked = true
+        appendAudit(VaultAuditEvent.Type.UNLOCK, "biometric")
+        return true
+    }
+
+    fun lock() { sessionUnlocked = false }
 
     fun failedPinCount(): Int = prefs.getInt("failed_pins", 0)
 
     fun recordAudit(type: VaultAuditEvent.Type, detail: String = "") = synchronized(lock) {
         check(isUnlocked) { "Vault must be unlocked to write audit events" }
         val safeDetail = detail.replace('\n', ' ').take(256)
-        val line = "${System.currentTimeMillis()}|${type.name}|$safeDetail"
+        appendAudit(type, safeDetail)
+    }
+
+    private fun appendAudit(type: VaultAuditEvent.Type, detail: String) {
+        val line = "${System.currentTimeMillis()}|${type.name}|${detail.take(256)}"
         val previous = prefs.getString("audit", null)?.let { runCatching { decrypt(it).toString(Charsets.UTF_8) }.getOrDefault("") }.orEmpty()
-        val next = (previous.lines().takeLast(999) + line).joinToString("\n").toByteArray(Charsets.UTF_8)
-        prefs.edit().putString("audit", encrypt(next)).apply()
+        val next = (previous.lineSequence().filter(String::isNotBlank).toList().takeLast(999) + line).joinToString("\n").toByteArray(Charsets.UTF_8)
+        prefs.edit().putString("audit", encrypt(next)).commit()
         next.fill(0)
-        if (type == VaultAuditEvent.Type.FAILED_PIN) prefs.edit().putInt("failed_pins", failedPinCount() + 1).apply()
     }
 
     fun readAudit(): List<VaultAuditEvent> = synchronized(lock) {
@@ -141,6 +162,7 @@ class VaultSecurity(context: Context) {
     companion object {
         const val HEADER_BYTES = 4096
         private const val KEY_ALIAS = "animiru_vault_key_v1"
+        @Volatile private var sessionUnlocked: Boolean = false
     }
 }
 

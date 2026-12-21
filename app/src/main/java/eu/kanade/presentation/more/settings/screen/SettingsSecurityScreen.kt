@@ -29,8 +29,9 @@ data object SettingsSecurityScreen : SearchableSettings {
     override fun getPreferences(): List<Preference> {
         val context = LocalContext.current
         val securityPreferences = remember { context.appGraph.securityPreferences }
-        return buildList(1) {
+        return buildList(2) {
             add(getSecurityGroup(securityPreferences))
+            add(vaultSecurityPreference())
         }
     }
 

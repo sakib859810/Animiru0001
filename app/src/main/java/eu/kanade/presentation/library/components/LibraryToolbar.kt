@@ -1,6 +1,7 @@
 package eu.kanade.presentation.library.components
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ fun LibraryToolbar(
     onClickRefresh: () -> Unit,
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomAnime: () -> Unit,
+    onSecretUnlock: () -> Unit,
     searchQuery: String?,
     onSearchQueryChange: (String?) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
@@ -59,6 +61,7 @@ fun LibraryToolbar(
         onClickRefresh = onClickRefresh,
         onClickGlobalUpdate = onClickGlobalUpdate,
         onClickOpenRandomAnime = onClickOpenRandomAnime,
+        onSecretUnlock = onSecretUnlock,
         scrollBehavior = scrollBehavior,
     )
 }
@@ -73,6 +76,7 @@ private fun LibraryRegularToolbar(
     onClickRefresh: () -> Unit,
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomAnime: () -> Unit,
+    onSecretUnlock: () -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
 ) {
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
@@ -82,7 +86,9 @@ private fun LibraryRegularToolbar(
                 Text(
                     text = title.text,
                     maxLines = 1,
-                    modifier = Modifier.weight(1f, false),
+                    modifier = Modifier
+                        .weight(1f, false)
+                        .combinedClickable(onClick = {}, onLongClick = onSecretUnlock),
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (title.numberOfAnime != null) {

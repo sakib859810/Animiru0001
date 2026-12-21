@@ -3,6 +3,17 @@ package eu.kanade.tachiyomi.ui.library
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.fragment.app.FragmentActivity
+import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -72,6 +83,10 @@ fun LibraryTab() {
     val state by viewModel.state.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var vaultPrompt by remember { mutableStateOf(false) }
+    var vaultPin by remember { mutableStateOf("") }
+    var vaultError by remember { mutableStateOf("") }
+    val vaultSecurity = remember(context) { eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext) }
 
     // AM (GROUPING) -->
     val onClickRefresh: suspend (Category?) -> Boolean = { category ->
@@ -142,6 +157,7 @@ fun LibraryTab() {
                 // AM (TAB_HOLD) -->
                 onClickOpenRandomAnime = ::openRandomAnime,
                 // <-- AM (TAB_HOLD)
+                onSecretUnlock = { vaultPrompt = true; vaultError = "" },
                 searchQuery = state.searchQuery,
                 onSearchQueryChange = viewModel::search,
                 // For scroll overlay when no tab
@@ -303,6 +319,49 @@ fun LibraryTab() {
         openRandomAnime()
     }
     // <-- AM
+
+    if (vaultPrompt) {
+        AlertDialog(
+            onDismissRequest = { vaultPrompt = false; vaultPin = "" },
+            title = { Text("Privacy Vault") },
+            text = {
+                androidx.compose.foundation.layout.Column {
+                    if (!vaultSecurity.hasPin()) {
+                        Text("Set a Vault PIN in More > Settings > Security first.")
+                    } else {
+                        OutlinedTextField(
+                            value = vaultPin,
+                            onValueChange = { vaultPin = it.filter(Char::isDigit).take(6) },
+                            label = { Text("Vault PIN") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            singleLine = true,
+                        )
+                        if (vaultError.isNotBlank()) Text(vaultError)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (vaultSecurity.unlock(vaultPin.toCharArray())) {
+                        (context as? android.app.Activity)?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                        vaultPrompt = false; vaultPin = ""; vaultError = ""
+                    } else vaultError = "Incorrect PIN."
+                }) { Text("Unlock") }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        val activity = context as? FragmentActivity
+                        if (vaultSecurity.biometricEnabled() && activity != null && activity.authenticate("Unlock Privacy Vault")) {
+                            vaultSecurity.unlockWithBiometric()
+                            activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                            vaultPrompt = false
+                        }
+                    }
+                }, enabled = vaultSecurity.biometricEnabled()) { Text("Biometric") }
+            },
+        )
+    }
 }
 
 data class LibrarySearchEvent(val query: String)

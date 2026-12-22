@@ -116,6 +116,7 @@ class DashDownloader(
         threadCount: Int,
         destDir: UniFile,
         name: String,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         return when (track) {
             is TrackResult.Url -> {
@@ -129,6 +130,7 @@ class DashDownloader(
                     destDir = destDir,
                     name = name,
                     forceSingle = false,
+                    speedSink = speedSink,
                 )
             }
             is TrackResult.Playlist -> {
@@ -144,6 +146,7 @@ class DashDownloader(
                     name = name,
                     ffmpegName = "playlist",
                     ffmpegType = "dash",
+                    speedSink = speedSink,
                 )
             }
         }

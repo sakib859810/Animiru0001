@@ -41,6 +41,7 @@ class DirectDownloader(
         destDir: UniFile,
         name: String,
         forceSingle: Boolean,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         var size = -1L
         var supportsRanges = false
@@ -118,6 +119,7 @@ class DirectDownloader(
                         }
 
                         downloader.downloadFile(
+                            speedSink = speedSink,
                             url = url,
                             headersBuilder = { part ->
                                 val start = it * partSize + part.size()
@@ -148,6 +150,7 @@ class DirectDownloader(
             val job = currentCoroutineContext().job
 
             val file = downloader.downloadFile(
+                speedSink = speedSink,
                 url = url,
                 headersBuilder = { headers },
                 client = client,

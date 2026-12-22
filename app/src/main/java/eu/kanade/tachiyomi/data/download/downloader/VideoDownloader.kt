@@ -110,7 +110,7 @@ class VideoDownloader(
         isTorrent: Boolean,
     ): UniFile {
         val video = download.video!!
-        val videoHeaders = video.headers ?: Headers.EMPTY
+        val videoHeaders = video.headers ?: download.source.headers
         val client = download.source.client
 
         var threadCount = downloadPreferences.downloadThreads.get()
@@ -119,6 +119,10 @@ class VideoDownloader(
         val throttler = Throttler().takeIf { speedLimit > 0 }
         throttler?.apply {
             bytesPerSecond(speedLimit * 1024L)
+        }
+
+        val speedSink: (Long, Long) -> Unit = { bytes, elapsedMs ->
+            download.recordByteSample(bytes, elapsedMs)
         }
 
         var downloadDir = getDownloadCacheDir(download)
@@ -230,6 +234,7 @@ class VideoDownloader(
                 destDir = downloadDir,
                 name = "vid",
                 forceSingle = isTorrent,
+                speedSink = speedSink,
             )
                 .also { journal.updateVideo(it) }
         } else {
@@ -290,6 +295,7 @@ class VideoDownloader(
         destDir: UniFile,
         name: String,
         forceSingle: Boolean,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         return when (playlistResult) {
             is PlaylistResult.Url -> {
@@ -305,6 +311,7 @@ class VideoDownloader(
                         threadCount = threadCount,
                         destDir = destDir,
                         name = name,
+                        speedSink = speedSink,
                     )
                     DownloadType.Dash -> {
                         val track = TrackResult.Url(
@@ -320,6 +327,7 @@ class VideoDownloader(
                             threadCount = threadCount,
                             destDir = destDir,
                             name = name,
+                            speedSink = speedSink,
                         )
                     }
                     DownloadType.Direct -> directDownloader.download(
@@ -332,6 +340,7 @@ class VideoDownloader(
                         destDir = destDir,
                         name = name,
                         forceSingle = forceSingle,
+                        speedSink = speedSink,
                     )
                 }
             }
@@ -347,6 +356,7 @@ class VideoDownloader(
                         threadCount = threadCount,
                         destDir = destDir,
                         name = name,
+                        speedSink = speedSink,
                     )
                     DownloadType.Dash -> {
                         val track = TrackResult.Playlist(
@@ -364,6 +374,7 @@ class VideoDownloader(
                             threadCount = threadCount,
                             destDir = destDir,
                             name = name,
+                            speedSink = speedSink,
                         )
                     }
                     DownloadType.Direct -> throw IllegalStateException("Content not supported for direct download")
@@ -382,6 +393,7 @@ class VideoDownloader(
         destDir: UniFile,
         name: String,
         forceSingle: Boolean = false,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         return when (trackResult) {
             is TrackResult.Url -> {
@@ -403,6 +415,7 @@ class VideoDownloader(
                         threadCount = threadCount,
                         destDir = destDir,
                         name = name,
+                        speedSink = speedSink,
                     )
                     DownloadType.Dash -> dashDownloader.downloadTrack(
                         headers = headers,
@@ -413,6 +426,7 @@ class VideoDownloader(
                         threadCount = threadCount,
                         destDir = destDir,
                         name = name,
+                        speedSink = speedSink,
                     )
                     DownloadType.Direct -> directDownloader.download(
                         url = url,
@@ -424,6 +438,7 @@ class VideoDownloader(
                         destDir = destDir,
                         name = name,
                         forceSingle = forceSingle,
+                        speedSink = speedSink,
                     )
                 }
             }
@@ -439,6 +454,7 @@ class VideoDownloader(
                         threadCount = threadCount,
                         destDir = destDir,
                         name = name,
+                        speedSink = speedSink,
                     )
                     DownloadType.Dash -> {
                         dashDownloader.downloadTrack(
@@ -450,6 +466,7 @@ class VideoDownloader(
                             threadCount = threadCount,
                             destDir = destDir,
                             name = name,
+                            speedSink = speedSink,
                         )
                     }
                     DownloadType.Direct -> throw IllegalStateException("Content not supported for direct download")

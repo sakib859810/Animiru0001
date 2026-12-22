@@ -129,9 +129,10 @@ class HlsDownloader(
         threadCount: Int,
         destDir: UniFile,
         name: String,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         val (playlist, fragments) = getSegments(url, headers, client, name)
-        return download(headers, client, playlist, fragments, progress, throttler, threadCount, destDir, name)
+        return download(headers, client, playlist, fragments, progress, throttler, threadCount, destDir, name, speedSink)
     }
 
     suspend fun download(
@@ -144,6 +145,7 @@ class HlsDownloader(
         threadCount: Int,
         destDir: UniFile,
         name: String,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         return downloader.downloadPlaylist(
             headers = headers,
@@ -157,6 +159,7 @@ class HlsDownloader(
             name = name,
             ffmpegName = "index",
             ffmpegType = "hls",
+            speedSink = speedSink,
         )
     }
 

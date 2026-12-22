@@ -424,11 +424,19 @@ fun AnimeScreen(
 
         is AnimeViewModel.Dialog.DuplicateAnime -> {
             DuplicateAnimeDialog(
-                duplicates = dialog.duplicates,
+                duplicates = dialog.match.visible,
+                protectedCount = dialog.match.protectedCount,
                 onDismissRequest = onDismissRequest,
-                onConfirm = { viewModel.toggleFavorite(onRemoved = {}, checkDuplicate = false) },
                 onOpenAnime = { navigator.push(AnimeRoute(it.id)) },
-                onMigrate = { viewModel.showMigrateDialog(it) },
+                onMerge = { viewModel.showMigrateDialog(it) },
+                onKeepSeparate = {
+                    val pending = dialog.pendingDownload
+                    if (pending != null) {
+                        viewModel.confirmPendingDownload(pending.episodes, pending.startNow, pending.video)
+                    } else {
+                        viewModel.toggleFavorite(onRemoved = {}, checkDuplicate = false)
+                    }
+                },
             )
         }
 

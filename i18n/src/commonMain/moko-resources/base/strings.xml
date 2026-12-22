@@ -778,6 +778,13 @@
     <string name="unknown_title">Unknown title</string>
     <string name="possible_duplicates_title">Possible duplicates</string>
     <string name="possible_duplicates_summary">You have entries in your library with a similar name.\n\nSelect an entry to migrate or add anyway.</string>
+    <string name="possible_duplicates_vault_locked_title">Already exists in your library/vault</string>
+    <string name="possible_duplicates_vault_locked_summary">Your Vault is locked, so protected entries and their titles are hidden. Keep a separate copy, or unlock your Vault and open the existing entry.</string>
+    <string name="possible_duplicates_vault_locked_open_label">Unlock Vault to open it</string>
+    <string name="possible_duplicates_hidden_in_vault">%1$d hidden in your Vault</string>
+    <string name="action_open_existing">Open Existing</string>
+    <string name="action_merge_link_source">Merge / Link Source</string>
+    <string name="action_keep_separate_anyway">Keep Separate Anyway</string>
     <string name="manga_info_expand">More</string>
     <string name="manga_info_collapse">Less</string>
     <string name="delete_downloads_for_manga">Delete downloaded chapters?</string>

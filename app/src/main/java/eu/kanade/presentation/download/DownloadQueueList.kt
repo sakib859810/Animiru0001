@@ -47,6 +47,7 @@ import eu.kanade.tachiyomi.util.vault.VaultSecurity
 import tachiyomi.domain.vault.VaultCategoryVisibility
 import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.tachiyomi.data.download.model.Download
+import eu.kanade.presentation.util.DownloadSpeedETA
 import eu.kanade.tachiyomi.ui.download.DownloadQueueSection
 import mihon.icons.materialsymbols.MaterialSymbols
 import mihon.icons.materialsymbols.rounded.DragHandle
@@ -322,6 +323,10 @@ private fun ReorderableCollectionItemScope.DownloadQueueItem(
     // AM -->
     val animatedProgress by animateFloatAsState(progress?.toFloat()?.div(100f) ?: 0f, label = "progress")
     // <-- AM
+    val speed by remember(download) { download.speedFlow }.collectAsState()
+    val etaSeconds by remember(download) { download.etaFlow }.collectAsState()
+    val status by remember(download) { download.statusFlow }.collectAsState()
+    val isDownloading = status == Download.State.DOWNLOADING
 
     Surface(
         modifier = modifier,
@@ -359,6 +364,13 @@ private fun ReorderableCollectionItemScope.DownloadQueueItem(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
+                }
+                if (isDownloading && (speed > 0L || etaSeconds >= 0L)) {
+                    Text(
+                        text = DownloadSpeedETA.format(speed, etaSeconds),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                 }
                 Text(
                     text = download.episode.name,

@@ -10,15 +10,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -49,13 +48,10 @@ import coil3.request.crossfade
 import eu.kanade.presentation.anime.components.AnimeCover
 import eu.kanade.presentation.components.AdaptiveSheet
 import eu.kanade.presentation.components.TabbedDialogPaddings
-import eu.kanade.presentation.more.settings.LocalPreferenceMinHeight
-import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
 import eu.kanade.tachiyomi.animesource.AnimeSource
 import eu.kanade.tachiyomi.animesource.model.SAnime
 import mihon.app.di.appGraph
 import mihon.icons.materialsymbols.MaterialSymbols
-import mihon.icons.materialsymbols.rounded.Add
 import mihon.icons.materialsymbols.rounded.AttachMoney
 import mihon.icons.materialsymbols.rounded.Block
 import mihon.icons.materialsymbols.rounded.CalendarClock
@@ -66,6 +62,7 @@ import mihon.icons.materialsymbols.rounded.Person
 import mihon.icons.materialsymbols.rounded.Schedule
 import mihon.icons.materialsymbols.roundedfilled.Brush
 import mihon.icons.materialsymbols.roundedfilled.Pause
+import mihon.icons.materialsymbols.roundedfilled.Lock
 import mihon.icons.materialsymbols.roundedfilled.Warning
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
@@ -82,15 +79,15 @@ import tachiyomi.presentation.core.util.secondaryItemAlpha
 @Composable
 fun DuplicateAnimeDialog(
     duplicates: List<AnimeWithEpisodeCount>,
+    protectedCount: Int = 0,
     onDismissRequest: () -> Unit,
-    onConfirm: () -> Unit,
     onOpenAnime: (anime: Anime) -> Unit,
-    onMigrate: (anime: Anime) -> Unit,
+    onMerge: (anime: Anime) -> Unit,
+    onKeepSeparate: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val sourceManager = remember { context.appGraph.sourceManager }
-    val minHeight = LocalPreferenceMinHeight.current
     val horizontalPadding = PaddingValues(horizontal = TabbedDialogPaddings.Horizontal)
     val horizontalPaddingModifier = Modifier.padding(horizontalPadding)
 
@@ -105,8 +102,14 @@ fun DuplicateAnimeDialog(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.medium),
         ) {
+            val neutralLocked = duplicates.isEmpty() && protectedCount > 0
+
             Text(
-                text = stringResource(MR.strings.possible_duplicates_title),
+                text = if (neutralLocked) {
+                    stringResource(MR.strings.possible_duplicates_vault_locked_title)
+                } else {
+                    stringResource(MR.strings.possible_duplicates_title)
+                },
                 style = MaterialTheme.typography.headlineMedium,
                 modifier = Modifier
                     .then(horizontalPaddingModifier)
@@ -114,59 +117,118 @@ fun DuplicateAnimeDialog(
             )
 
             Text(
-                text = stringResource(MR.strings.possible_duplicates_summary),
+                text = if (neutralLocked) {
+                    stringResource(MR.strings.possible_duplicates_vault_locked_summary)
+                } else {
+                    stringResource(MR.strings.possible_duplicates_summary)
+                },
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.then(horizontalPaddingModifier),
             )
 
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
-                modifier = Modifier.height(getMaximumAnimeCardHeight(duplicates)),
-                contentPadding = horizontalPadding,
-            ) {
-                items(
-                    items = duplicates,
-                    key = { it.anime.id },
+            if (!neutralLocked) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
+                    modifier = Modifier.height(getMaximumAnimeCardHeight(duplicates)),
+                    contentPadding = horizontalPadding,
                 ) {
-                    DuplicateAnimeListItem(
-                        duplicate = it,
-                        getSource = { sourceManager.getOrStub(it.anime.source) },
-                        onMigrate = { onMigrate(it.anime) },
-                        onDismissRequest = onDismissRequest,
-                        onOpenAnime = { onOpenAnime(it.anime) },
+                    items(
+                        items = duplicates,
+                        key = { it.anime.id },
+                    ) {
+                        DuplicateAnimeListItem(
+                            duplicate = it,
+                            getSource = { sourceManager.getOrStub(it.anime.source) },
+                            onMerge = { onMerge(it.anime) },
+                            onDismissRequest = onDismissRequest,
+                            onOpenAnime = { onOpenAnime(it.anime) },
+                        )
+                    }
+                }
+            }
+
+            if (protectedCount > 0) {
+                Row(
+                    modifier = Modifier.then(horizontalPaddingModifier),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
+                ) {
+                    Icon(
+                        imageVector = MaterialSymbols.RoundedFilled.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(MR.strings.possible_duplicates_hidden_in_vault, protectedCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
 
-            Column(modifier = horizontalPaddingModifier) {
+            Column(
+                modifier = Modifier.then(horizontalPaddingModifier),
+                verticalArrangement = Arrangement.spacedBy(MaterialTheme.padding.extraSmall),
+            ) {
                 HorizontalDivider()
 
-                TextPreferenceWidget(
-                    title = stringResource(MR.strings.action_add_anyway),
-                    icon = MaterialSymbols.Rounded.Add,
-                    onPreferenceClick = {
+                OutlinedButton(
+                    onClick = onDismissRequest,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+                        text = stringResource(MR.strings.action_cancel),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+
+                val firstDuplicate = duplicates.firstOrNull()
+                OutlinedButton(
+                    onClick = { firstDuplicate?.let { onOpenAnime(it.anime) } },
+                    enabled = !neutralLocked && firstDuplicate != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+                        text = if (neutralLocked) {
+                            stringResource(MR.strings.possible_duplicates_vault_locked_open_label)
+                        } else {
+                            stringResource(MR.strings.action_open_existing)
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { firstDuplicate?.let { onMerge(it.anime) } },
+                    enabled = !neutralLocked && firstDuplicate != null,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+                        text = stringResource(MR.strings.action_merge_link_source),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
+
+                Button(
+                    onClick = {
                         onDismissRequest()
-                        onConfirm()
+                        onKeepSeparate()
                     },
-                    modifier = Modifier.clip(CircleShape),
-                )
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
+                        text = stringResource(MR.strings.action_keep_separate_anyway),
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                }
             }
 
-            OutlinedButton(
-                onClick = onDismissRequest,
-                modifier = Modifier
-                    .then(horizontalPaddingModifier)
-                    .padding(bottom = MaterialTheme.padding.medium)
-                    .heightIn(min = minHeight)
-                    .fillMaxWidth(),
-            ) {
-                Text(
-                    modifier = Modifier.padding(vertical = MaterialTheme.padding.extraSmall),
-                    text = stringResource(MR.strings.action_cancel),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.bodyLarge,
-                )
-            }
         }
     }
 }
@@ -177,7 +239,7 @@ private fun DuplicateAnimeListItem(
     getSource: suspend () -> AnimeSource,
     onDismissRequest: () -> Unit,
     onOpenAnime: () -> Unit,
-    onMigrate: () -> Unit,
+    onMerge: () -> Unit,
 ) {
     val source by produceState<AnimeSource?>(initialValue = null) { value = getSource() }
     val anime = duplicate.anime
@@ -190,7 +252,7 @@ private fun DuplicateAnimeListItem(
                 onLongClick = { onOpenAnime() },
                 onClick = {
                     onDismissRequest()
-                    onMigrate()
+                    onMerge()
                 },
             )
             .padding(MaterialTheme.padding.small),

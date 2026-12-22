@@ -118,7 +118,7 @@ import tachiyomi.domain.anime.interactor.SetAnimeEpisodeFlags
 import tachiyomi.domain.anime.interactor.SetAnimeSeasonFlags
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeCustomUpdate
-import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
+import tachiyomi.domain.anime.interactor.DuplicateMatch
 import tachiyomi.domain.anime.model.NoSeasonsException
 import tachiyomi.domain.anime.model.applyFilter
 import tachiyomi.domain.category.interactor.GetCategories
@@ -733,10 +733,10 @@ class AnimeViewModel(
                 // Add to library
                 // First, check if duplicate exists if callback is provided
                 if (checkDuplicate) {
-                    val duplicates = getDuplicateLibraryAnime(anime)
+                    val match = getDuplicateLibraryAnime(anime)
 
-                    if (duplicates.isNotEmpty()) {
-                        dialog.value = Dialog.DuplicateAnime(anime, duplicates)
+                    if (match.hasMatches) {
+                        dialog.value = Dialog.DuplicateAnime(anime, match)
                         return@launch
                     }
                 }
@@ -1073,9 +1073,22 @@ class AnimeViewModel(
         // AY -->
         video: Video? = null,
         // <-- AY
+        isConfirmation: Boolean = false,
     ) {
         val anime = successState?.anime ?: return
         viewModelScope.launch {
+            if (!isConfirmation) {
+                // Strict duplicate guard: run before queueing the download.
+                val match = getDuplicateLibraryAnime.invoke(anime)
+                if (match.hasMatches) {
+                    dialog.value = Dialog.DuplicateAnime(
+                        anime,
+                        match,
+                        pendingDownload = Dialog.PendingDownload(episodes, startNow, video),
+                    )
+                    return@launch
+                }
+            }
             val protectedIds = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext).protectedCategoryIds()
             val isProtected = getCategories.await(anime.id).any { it.id in protectedIds }
             val security = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
@@ -1089,6 +1102,10 @@ class AnimeViewModel(
                 dialog.value = Dialog.ChooseDownloadDestination(episodes, startNow, video)
             }
         }
+    }
+
+    fun confirmPendingDownload(episodes: List<Episode>, startNow: Boolean, video: Video?) {
+        startDownload(episodes, startNow, video, isConfirmation = true)
     }
 
     fun chooseDownloadDestination(episodes: List<Episode>, startNow: Boolean, video: Video?, vaultTarget: Boolean) {
@@ -1890,7 +1907,16 @@ class AnimeViewModel(
             val initialSelection: List<CheckboxState<Category>>,
         ) : Dialog
         data class DeleteEpisodes(val episodes: List<Episode>) : Dialog
-        data class DuplicateAnime(val anime: Anime, val duplicates: List<AnimeWithEpisodeCount>) : Dialog
+        data class DuplicateAnime(
+            val anime: Anime,
+            val match: DuplicateMatch,
+            val pendingDownload: PendingDownload? = null,
+        ) : Dialog
+        data class PendingDownload(
+            val episodes: List<Episode>,
+            val startNow: Boolean,
+            val video: Video?,
+        )
         data class Migrate(val target: Anime, val current: Anime) : Dialog
         data class SetFetchInterval(val anime: Anime) : Dialog
         data object RemoveFromLibrary : Dialog

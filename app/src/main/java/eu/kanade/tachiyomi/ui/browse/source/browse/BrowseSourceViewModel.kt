@@ -50,10 +50,10 @@ import mihon.core.metro.AppCoroutineScope
 import tachiyomi.core.common.preference.CheckboxState
 import tachiyomi.core.common.preference.mapAsCheckboxState
 import tachiyomi.domain.anime.interactor.GetAnime
+import tachiyomi.domain.anime.interactor.DuplicateMatch
 import tachiyomi.domain.anime.interactor.GetDuplicateLibraryAnime
 import tachiyomi.domain.anime.model.Anime
 import tachiyomi.domain.anime.model.AnimeUpdate
-import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetAnimeCategories
 import tachiyomi.domain.category.model.Category
@@ -210,6 +210,38 @@ class BrowseSourceViewModel(
         }
     }
 
+    /**
+     * Selects [valueName] inside the top-level Select filter named [filterName] and
+     * applies the selection as a search listing. Used by the dynamic top tab bar
+     * for category-style filters (e.g. Movies / TV Shows / Dubbed).
+     */
+    fun selectFilterValue(filterName: String, valueName: String) {
+        val defaultFilters = source?.getFilterList() ?: return
+        var found = false
+        filter@ for (sourceFilter in defaultFilters) {
+            if (sourceFilter is SourceModelFilter.Select<*> &&
+                sourceFilter.name.equals(filterName, true)
+            ) {
+                val values = sourceFilter.values.filterIsInstance<String>()
+                val index = values.indexOfFirst { it.equals(valueName, true) }
+                if (index != -1) {
+                    sourceFilter.state = index
+                    found = true
+                    break@filter
+                }
+            }
+        }
+        if (!found) return
+
+        state.update {
+            it.copy(
+                filters = defaultFilters,
+                listing = Listing.Search(query = null, filters = defaultFilters),
+                toolbarQuery = null,
+            )
+        }
+    }
+
     fun searchGenre(genreName: String) {
         val defaultFilters = source?.getFilterList() ?: return
         var genreExists = false
@@ -328,7 +360,7 @@ class BrowseSourceViewModel(
             .orEmpty()
     }
 
-    suspend fun getDuplicateLibraryAnime(anime: Anime): List<AnimeWithEpisodeCount> {
+    suspend fun getDuplicateLibraryAnime(anime: Anime): DuplicateMatch {
         return getDuplicateLibraryAnime.invoke(anime)
     }
 
@@ -386,7 +418,7 @@ class BrowseSourceViewModel(
     sealed interface Dialog {
         data object Filter : Dialog
         data class RemoveAnime(val anime: Anime) : Dialog
-        data class AddDuplicateAnime(val anime: Anime, val duplicates: List<AnimeWithEpisodeCount>) : Dialog
+        data class AddDuplicateAnime(val anime: Anime, val match: DuplicateMatch) : Dialog
         data class ChangeAnimeCategory(
             val anime: Anime,
             val initialSelection: List<CheckboxState.State<Category>>,

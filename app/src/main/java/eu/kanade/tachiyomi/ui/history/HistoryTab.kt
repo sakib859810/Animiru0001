@@ -75,11 +75,12 @@ fun HistoryTab() {
         }
         is HistoryViewModel.Dialog.DuplicateAnime -> {
             DuplicateAnimeDialog(
-                duplicates = dialog.duplicates,
+                duplicates = dialog.match.visible,
+                protectedCount = dialog.match.protectedCount,
                 onDismissRequest = onDismissRequest,
-                onConfirm = { viewModel.addFavorite(dialog.anime) },
                 onOpenAnime = { navigator.push(AnimeRoute(it.id)) },
-                onMigrate = { viewModel.showMigrateDialog(dialog.anime, it) },
+                onMerge = { viewModel.showMigrateDialog(dialog.anime, it) },
+                onKeepSeparate = { viewModel.addFavorite(dialog.anime) },
             )
         }
         is HistoryViewModel.Dialog.ChangeCategory -> {

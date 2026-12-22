@@ -19,12 +19,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -39,6 +38,9 @@ import eu.kanade.presentation.browse.MissingSourceScreen
 import eu.kanade.presentation.browse.components.BrowseSourceToolbar
 import eu.kanade.presentation.browse.components.RemoveAnimeDialog
 import eu.kanade.presentation.category.components.ChangeCategoryDialog
+import eu.kanade.tachiyomi.animesource.AnimeSource
+import eu.kanade.tachiyomi.animesource.model.AnimeFilter as SourceModelFilter
+import eu.kanade.tachiyomi.animesource.model.AnimeFilterList
 import eu.kanade.tachiyomi.animesource.online.AnimeHttpSource
 import eu.kanade.tachiyomi.ui.browse.source.browse.BrowseSourceViewModel.Listing
 import kotlinx.coroutines.Dispatchers
@@ -145,65 +147,28 @@ fun BrowseSourceScreen(
                     onSearch = viewModel::search,
                 )
 
+                // Dynamic top tab bar: listing modes + top-level filter categories
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
                         .padding(horizontal = MaterialTheme.padding.small),
                     horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
                 ) {
-                    FilterChip(
-                        selected = state.listing == Listing.Popular,
-                        onClick = {
-                            viewModel.resetFilters()
-                            viewModel.setListing(Listing.Popular)
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = MaterialSymbols.RoundedFilled.Favorite,
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(FilterChipDefaults.IconSize),
-                            )
-                        },
-                        label = {
-                            Text(text = stringResource(MR.strings.popular))
-                        },
-                    )
-                    if (source.supportsLatest) {
+                    val tabs = computeSourceTabs(state.listing, state.filters, source, viewModel)
+                    tabs.forEach { tab ->
                         FilterChip(
-                            selected = state.listing == Listing.Latest,
-                            onClick = {
-                                viewModel.resetFilters()
-                                viewModel.setListing(Listing.Latest)
-                            },
+                            selected = tab.selected,
+                            onClick = tab.onClick,
                             leadingIcon = {
-                                Icon(
-                                    imageVector = MaterialSymbols.Rounded.Verified,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(FilterChipDefaults.IconSize),
-                                )
+                                tab.icon?.let {
+                                    Icon(
+                                        imageVector = it,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(FilterChipDefaults.IconSize),
+                                    )
+                                }
                             },
-                            label = {
-                                Text(text = stringResource(MR.strings.latest))
-                            },
-                        )
-                    }
-                    if (state.filters.isNotEmpty()) {
-                        FilterChip(
-                            selected = state.listing is Listing.Search,
-                            onClick = viewModel::openFilterSheet,
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = MaterialSymbols.Rounded.FilterList,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(FilterChipDefaults.IconSize),
-                                )
-                            },
-                            label = {
-                                Text(text = stringResource(MR.strings.action_filter))
-                            },
+                            label = { Text(text = tab.label) },
                         )
                     }
                 }
@@ -230,11 +195,11 @@ fun BrowseSourceScreen(
             onAnimeClick = { navigator.push(AnimeRoute(it.id, true)) },
             onAnimeLongClick = { anime ->
                 scope.launch(Dispatchers.IO) {
-                    val duplicates = viewModel.getDuplicateLibraryAnime(anime)
+                    val match = viewModel.getDuplicateLibraryAnime(anime)
                     when {
                         anime.favorite -> viewModel.setDialog(BrowseSourceViewModel.Dialog.RemoveAnime(anime))
-                        duplicates.isNotEmpty() -> viewModel.setDialog(
-                            BrowseSourceViewModel.Dialog.AddDuplicateAnime(anime, duplicates),
+                        match.hasMatches -> viewModel.setDialog(
+                            BrowseSourceViewModel.Dialog.AddDuplicateAnime(anime, match),
                         )
 
                         else -> viewModel.addFavorite(anime)
@@ -259,11 +224,14 @@ fun BrowseSourceScreen(
 
         is BrowseSourceViewModel.Dialog.AddDuplicateAnime -> {
             DuplicateAnimeDialog(
-                duplicates = dialog.duplicates,
+                duplicates = dialog.match.visible,
+                protectedCount = dialog.match.protectedCount,
                 onDismissRequest = onDismissRequest,
-                onConfirm = { viewModel.addFavorite(dialog.anime) },
                 onOpenAnime = { navigator.push(AnimeRoute(it.id)) },
-                onMigrate = { viewModel.setDialog(BrowseSourceViewModel.Dialog.Migrate(dialog.anime, it)) },
+                onMerge = {
+                    viewModel.setDialog(BrowseSourceViewModel.Dialog.Migrate(dialog.anime, it))
+                },
+                onKeepSeparate = { viewModel.addFavorite(dialog.anime) },
             )
         }
 
@@ -311,3 +279,72 @@ fun BrowseSourceScreen(
 }
 
 data class BrowseSearchEvent(val query: String, val genre: Boolean = false)
+
+
+// -- Dynamic top tab definitions -------------------------------------------------
+
+private data class BrowseSourceTab(
+    val label: String,
+    val selected: Boolean,
+    val onClick: () -> Unit,
+    val icon: ImageVector? = null,
+)
+
+/**
+ * Builds the dynamic top tab row for the active source: listing modes (Popular / Latest)
+ * plus one chip per top-level category-style value (e.g. Movies, TV Shows, Dubbed) and
+ * an always-visible filter sheet chip. Single taps switch the listing.
+ */
+@Composable
+private fun computeSourceTabs(
+    listing: Listing,
+    filters: AnimeFilterList,
+    source: AnimeSource,
+    viewModel: BrowseSourceViewModel,
+): List<BrowseSourceTab> {
+    val tabs = mutableListOf(
+        BrowseSourceTab(
+            label = stringResource(MR.strings.popular),
+            selected = listing == Listing.Popular,
+            onClick = {
+                viewModel.resetFilters()
+                viewModel.setListing(Listing.Popular)
+            },
+            icon = MaterialSymbols.RoundedFilled.Favorite,
+        ),
+    )
+
+    if (source.supportsLatest) {
+        tabs += BrowseSourceTab(
+            label = stringResource(MR.strings.latest),
+            selected = listing == Listing.Latest,
+            onClick = {
+                viewModel.resetFilters()
+                viewModel.setListing(Listing.Latest)
+            },
+            icon = MaterialSymbols.Rounded.Verified,
+        )
+    }
+
+    for (filter in filters) {
+        if (filter !is SourceModelFilter.Select<*>) continue
+        val values = filter.values.filterIsInstance<String>()
+        if (values.size !in 2..12) continue
+        values.forEachIndexed { idx, value ->
+            tabs += BrowseSourceTab(
+                label = value,
+                selected = filter.state == idx && listing is Listing.Search,
+                onClick = { viewModel.selectFilterValue(filter.name, value) },
+            )
+        }
+    }
+
+    tabs += BrowseSourceTab(
+        label = stringResource(MR.strings.action_filter),
+        selected = listing is Listing.Search,
+        onClick = viewModel::openFilterSheet,
+        icon = MaterialSymbols.Rounded.FilterList,
+    )
+
+    return tabs
+}

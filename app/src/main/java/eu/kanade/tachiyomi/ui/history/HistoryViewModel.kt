@@ -41,7 +41,7 @@ import tachiyomi.core.common.util.system.logcat
 import tachiyomi.domain.anime.interactor.GetAnime
 import tachiyomi.domain.anime.interactor.GetDuplicateLibraryAnime
 import tachiyomi.domain.anime.model.Anime
-import tachiyomi.domain.anime.model.AnimeWithEpisodeCount
+import tachiyomi.domain.anime.interactor.DuplicateMatch
 import tachiyomi.domain.category.interactor.GetCategories
 import tachiyomi.domain.category.interactor.SetAnimeCategories
 import tachiyomi.domain.category.model.Category
@@ -199,9 +199,9 @@ class HistoryViewModel(
         viewModelScope.launch {
             val anime = getAnime.await(animeId) ?: return@launch
 
-            val duplicates = getDuplicateLibraryAnime(anime)
-            if (duplicates.isNotEmpty()) {
-                dialog.update { Dialog.DuplicateAnime(anime, duplicates) }
+            val match = getDuplicateLibraryAnime(anime)
+            if (match.hasMatches) {
+                dialog.update { Dialog.DuplicateAnime(anime, match) }
                 return@launch
             }
 
@@ -267,7 +267,7 @@ class HistoryViewModel(
     sealed interface Dialog {
         data object DeleteAll : Dialog
         data class Delete(val history: HistoryWithRelations) : Dialog
-        data class DuplicateAnime(val anime: Anime, val duplicates: List<AnimeWithEpisodeCount>) : Dialog
+        data class DuplicateAnime(val anime: Anime, val match: DuplicateMatch) : Dialog
         data class ChangeCategory(
             val anime: Anime,
             val initialSelection: List<CheckboxState<Category>>,

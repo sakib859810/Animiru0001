@@ -47,8 +47,10 @@ class HttpDownloader {
         listener: ProgressListener,
         throttler: Throttler?,
         destDir: UniFile,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): UniFile {
         return downloadFile(
+            speedSink = speedSink,
             url = fragment.url,
             headersBuilder = { file ->
                 val headersBuilder = (headers ?: Headers.EMPTY).newBuilder()
@@ -81,6 +83,7 @@ class HttpDownloader {
         throttler: Throttler?,
         destDir: UniFile,
         fileName: String,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): UniFile {
         val existingFile = destDir.findFile(fileName)
         if (existingFile?.exists() == true) {
@@ -89,16 +92,37 @@ class HttpDownloader {
             return existingFile
         }
 
+        var lastBytes = 0L
+        var lastTimeMs = System.currentTimeMillis()
+
+        val speedAwareListener = object : ProgressListener {
+            override fun update(bytesRead: Long, contentLength: Long, done: Boolean) {
+                listener.update(bytesRead, contentLength, done)
+                if (speedSink != null && bytesRead > lastBytes) {
+                    val now = System.currentTimeMillis()
+                    val elapsed = now - lastTimeMs
+                    if (elapsed > 0) {
+                        speedSink(bytesRead - lastBytes, elapsed)
+                        lastBytes = bytesRead
+                        lastTimeMs = now
+                    }
+                }
+            }
+        }
+
         return flow {
             val file = destDir.findFile("$fileName.tmp")
                 ?: destDir.createFile("$fileName.tmp")!!
+            // Avoid a first-sample spike for resumed downloads
+            lastBytes = file.length()
+            lastTimeMs = System.currentTimeMillis()
 
             val headers = headersBuilder(file)
 
             try {
                 client.newCachelessCallWithProgress(
                     request = GET(url, headers),
-                    listener = listener,
+                    listener = speedAwareListener,
                     existingSize = file.length(),
                     throttler = throttler,
                 )
@@ -144,6 +168,7 @@ class HttpDownloader {
         name: String,
         ffmpegName: String,
         ffmpegType: String,
+        speedSink: ((bytesRead: Long, elapsedMs: Long) -> Unit)? = null,
     ): String {
         val downloaded = destDir.listFiles().orEmpty().mapNotNull { it.name }.toHashSet()
         val fragmentQueue = ConcurrentLinkedQueue(fragments.filter { it.name !in downloaded })
@@ -175,6 +200,7 @@ class HttpDownloader {
                             headers = headers,
                             client = client,
                             fragment = fragment,
+                            speedSink = speedSink,
                             listener = object : ProgressListener {
                                 override fun update(bytesRead: Long, contentLength: Long, done: Boolean) {
                                     job.ensureActive()

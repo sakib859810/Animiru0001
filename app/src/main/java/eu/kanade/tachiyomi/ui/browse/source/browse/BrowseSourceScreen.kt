@@ -124,6 +124,7 @@ fun BrowseSourceScreen(
     // AY -->
     var topBarHeight by remember { mutableIntStateOf(0) }
     // <-- AY
+    val tabScrollState = rememberScrollState()
     Scaffold(
         topBar = {
             Column(
@@ -150,7 +151,7 @@ fun BrowseSourceScreen(
                 // Dynamic top tab bar: listing modes + top-level filter categories
                 Row(
                     modifier = Modifier
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalScroll(tabScrollState)
                         .padding(horizontal = MaterialTheme.padding.small),
                     horizontalArrangement = Arrangement.spacedBy(MaterialTheme.padding.small),
                 ) {

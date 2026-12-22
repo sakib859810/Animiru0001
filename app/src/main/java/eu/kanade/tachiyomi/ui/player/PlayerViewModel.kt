@@ -1024,7 +1024,7 @@ class PlayerViewModel(
             .sortedWith(getEpisodeSort(anime, sortDescending = false))
             .run {
                 if (basePreferences.downloadedOnly.get()) {
-                    if (vaultMode) {
+                    if (vaultMode && !anime.isLocal()) {
                         filter { episode ->
                             episode.id in vaultEpisodeIds ||
                                 downloadCache.isEpisodeDownloaded(
@@ -1037,6 +1037,10 @@ class PlayerViewModel(
                                     anime.source,
                                 )
                         }
+                    } else if (vaultMode) {
+                        // Local anime in vault mode: keep everything (same contract as
+                        // filterDownloaded for local anime, which skips filtering).
+                        this
                     } else {
                         filterDownloaded(anime, downloadCache)
                     }

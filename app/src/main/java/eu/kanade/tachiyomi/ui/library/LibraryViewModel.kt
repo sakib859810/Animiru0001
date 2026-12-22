@@ -224,21 +224,22 @@ class LibraryViewModel(
         combine(searchQuery, selection, dialog, ::Triple),
         combine(activeCategoryIndex, displayPreferences, hasActiveFilters, ::Triple),
         // AM (GROUPING) -->
-        libraryPreferences.groupLibraryBy.changes(),
-        getVisibleCategories.subscribe(),
+        combine(
+            libraryPreferences.groupLibraryBy.changes(),
+            getVisibleCategories.subscribe(),
+            // AY -->
+            VaultCategoryVisibility.state,
+            // <-- AY
+            ::Triple,
+        ),
         // <-- AM (GROUPING)
-        // AY -->
-        VaultCategoryVisibility.state,
-        // <-- AY
     ) {
             library,
             (searchQuery, selection, dialog),
             (activeCategoryIndex, display, hasActiveFilters),
-            groupType,
-            categories,
-            // AY -->
-            _,
-            // <-- AY
+            (groupType, categories, // AY -->
+            _, // <-- AY
+            ),
         ->
         State(
             isLoading = library == null,

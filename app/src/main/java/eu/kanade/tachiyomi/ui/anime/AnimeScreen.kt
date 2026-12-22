@@ -59,6 +59,7 @@ import eu.kanade.tachiyomi.util.system.launchOrToast
 import eu.kanade.tachiyomi.util.system.startActivityOrToast
 import eu.kanade.tachiyomi.util.system.toShareIntent
 import eu.kanade.tachiyomi.util.system.toast
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -207,7 +208,9 @@ fun AnimeScreen(
             // AY -->
             scope.launch(Dispatchers.IO) {
                 val extPlayer = viewModel.alwaysUseExternalPlayer != alt
-                if (extPlayer && viewModel.isTorrentEnabled() &&
+                val vault = VaultSecurity(context.applicationContext)
+                val isVaultEpisode = vault.isUnlocked && vault.vaultRecordForEpisode(episode.id) != null
+                if (!isVaultEpisode && extPlayer && viewModel.isTorrentEnabled() &&
                     successState.source.isSourceForTorrents(extensionManager)
                 ) {
                     TorrentServerService.start(context)

@@ -193,12 +193,12 @@ class MainActivity : BaseActivity() {
         if (::vaultSecurity.isInitialized && vaultSecurity.isUnlocked) {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
-        if (::vaultSecurity.isInitialized) vaultSecurity.lock()
+        if (::vaultSecurity.isInitialized && !eu.kanade.tachiyomi.util.vault.VaultSecurity.shouldKeepSessionForVaultPlayer()) vaultSecurity.lock()
         super.onPause()
     }
 
     override fun onStop() {
-        if (::vaultSecurity.isInitialized) vaultSecurity.lock()
+        if (::vaultSecurity.isInitialized && !eu.kanade.tachiyomi.util.vault.VaultSecurity.shouldKeepSessionForVaultPlayer()) vaultSecurity.lock()
         super.onStop()
     }
 
@@ -700,6 +700,26 @@ class MainActivity : BaseActivity() {
             videoIndex: Int = -1,
             hosterList: List<Hoster>? = null,
         ) {
+            // File sealed in the Privacy Vault: play directly from the loopback server.
+            val vault = eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
+            val vaultRecord = vault.vaultRecordForEpisode(episodeId)
+            if (vaultRecord != null) {
+                if (!vault.isUnlocked) {
+                    withContext(Dispatchers.Main) { context.toast("Vault-protected episode") }
+                    return
+                }
+                val url = try {
+                    eu.kanade.tachiyomi.util.vault.LocalVaultStreamServer.urlForEpisode(context, episodeId)
+                } catch (_: Exception) { null }
+                if (url == null) {
+                    withContext(Dispatchers.Main) { context.toast("Failed to start Vault stream") }
+                    return
+                }
+                (context as? android.app.Activity)?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                eu.kanade.tachiyomi.util.vault.VaultSecurity.beginVaultPlayerTransition()
+                context.startActivity(PlayerActivity.newIntent(context, animeId, episodeId, vaultUrl = url))
+                return
+            }
             if (extPlayer) {
                 var video = video
                 if (video?.usesHttpServer() == true) {

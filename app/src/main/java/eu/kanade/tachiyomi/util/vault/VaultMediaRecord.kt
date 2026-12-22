@@ -7,4 +7,5 @@ data class VaultMediaRecord(
     val episodeTitle: String,
     val originalExtension: String,
     val fileSize: Long,
+    val animeTitle: String = "",
 )

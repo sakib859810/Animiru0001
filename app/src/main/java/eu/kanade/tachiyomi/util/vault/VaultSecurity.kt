@@ -80,8 +80,7 @@ class VaultSecurity(private val context: Context) {
 
     fun disablePin() = synchronized(lock) {
         prefs.edit().remove("pin").remove("audit").putInt("failed_pins", 0).apply()
-        sessionUnlocked = false
-        VaultCategoryVisibility.setUnlocked(false)
+        lock()
     }
 
     /** Stores a salted SHA-256 verifier inside an AES-GCM authenticated Keystore envelope. */
@@ -129,6 +128,8 @@ class VaultSecurity(private val context: Context) {
     fun lock() {
         sessionUnlocked = false
         VaultCategoryVisibility.setUnlocked(false)
+        clearVaultPlayerTransition()
+        LocalVaultStreamServer.stopAll()
     }
 
     fun failedPinCount(): Int = prefs.getInt("failed_pins", 0)
@@ -174,7 +175,7 @@ class VaultSecurity(private val context: Context) {
 
     /** Seal an already completed file; never call this on a temporary/resumable download. */
     @Synchronized
-    fun sealCompletedMedia(source: File, animeId: Long, episodeId: Long, episodeTitle: String): VaultMediaRecord {
+    fun sealCompletedMedia(source: File, animeId: Long, episodeId: Long, episodeTitle: String, animeTitle: String = ""): VaultMediaRecord {
         check(hasPin()) { "Create a Vault PIN before sealing media" }
         require(source.isFile && source.length() > 0L)
         val directory = File(context.filesDir, "vault_media").apply { mkdirs() }
@@ -188,7 +189,7 @@ class VaultSecurity(private val context: Context) {
             }
             val credential = credentialMaterial()
             try { obfuscateHeader(destination, credential) } finally { credential.fill(0) }
-            val record = VaultMediaRecord(fileId, animeId, episodeId, episodeTitle, extension, destination.length())
+            val record = VaultMediaRecord(fileId, animeId, episodeId, episodeTitle, extension, destination.length(), animeTitle)
             saveVaultRecord(record)
             if (!source.delete()) {
                 removeVaultRecord(record.numericFileId)
@@ -203,23 +204,79 @@ class VaultSecurity(private val context: Context) {
         }
     }
 
+    fun vaultRecordForEpisode(episodeId: Long): VaultMediaRecord? = vaultRecords().firstOrNull { it.episodeId == episodeId }
+
+    fun getVaultMediaFile(record: VaultMediaRecord): File {
+        check(isUnlocked) { "Vault is locked" }
+        require(record.numericFileId.all { it.isDigit() })
+        val root = File(context.filesDir, "vault_media").canonicalFile
+        val media = File(root, "${record.numericFileId}.avlt").canonicalFile
+        require(media.parentFile == root && media.isFile) { "Vault media file is missing" }
+        return media
+    }
+
+    fun createStreamXorKey(): ByteArray {
+        check(isUnlocked) { "Vault is locked" }
+        val credential = credentialMaterial()
+        return try { MessageDigest.getInstance("SHA-256").digest(credential) } finally { credential.fill(0) }
+    }
+
+    /** Stream a playable clear container to the caller without staging a decrypted copy on disk. */
+    fun exportVaultMedia(record: VaultMediaRecord, output: java.io.OutputStream) {
+        check(isUnlocked) { "Vault is locked" }
+        val file = getVaultMediaFile(record)
+        val key = createStreamXorKey()
+        var offset = 0L
+        try {
+            file.inputStream().buffered().use { input ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    check(isUnlocked) { "Vault locked during export" }
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    val headerCount = minOf(count.toLong(), (HEADER_BYTES - offset).coerceAtLeast(0L)).toInt()
+                    for (i in 0 until headerCount) buffer[i] = (buffer[i].toInt() xor key[((offset + i) % key.size).toInt()].toInt()).toByte()
+                    output.write(buffer, 0, count)
+                    buffer.fill(0, 0, count)
+                    offset += count
+                }
+            }
+            output.flush()
+            appendAudit(VaultAuditEvent.Type.EXPORTED, record.episodeTitle)
+        } finally { key.fill(0) }
+    }
+
+    fun deleteVaultMedia(record: VaultMediaRecord): Boolean {
+        check(isUnlocked) { "Vault is locked" }
+        val file = runCatching { getVaultMediaFile(record) }.getOrNull() ?: return false
+        if (!file.delete()) return false
+        removeVaultRecord(record.numericFileId)
+        return true
+    }
+
     fun vaultRecords(): List<VaultMediaRecord> {
         val encoded = prefs.getString("vault_media_records", null) ?: return emptyList()
         val bytes = runCatching { decrypt(encoded) }.getOrNull() ?: return emptyList()
         return try {
             bytes.toString(Charsets.UTF_8).lineSequence().mapNotNull { line ->
-                val fields = line.split('|', limit = 6)
-                if (fields.size != 6) return@mapNotNull null
+                val fields = line.split('|', limit = 7)
+                if (fields.size !in 6..7) return@mapNotNull null
                 val title = runCatching { String(Base64.decode(fields[3], Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull() ?: return@mapNotNull null
-                runCatching { VaultMediaRecord(fields[0], fields[1].toLong(), fields[2].toLong(), title, fields[4], fields[5].toLong()) }.getOrNull()
+                val animeTitle = fields.getOrNull(6)?.let { runCatching { String(Base64.decode(it, Base64.NO_WRAP), Charsets.UTF_8) }.getOrNull() }.orEmpty()
+                runCatching { VaultMediaRecord(fields[0], fields[1].toLong(), fields[2].toLong(), title, fields[4], fields[5].toLong(), animeTitle) }.getOrNull()
             }.toList()
         } finally { bytes.fill(0) }
     }
 
+    private fun encodeVaultRecord(record: VaultMediaRecord): String {
+        val encodedEpisodeTitle = Base64.encodeToString(record.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val encodedAnimeTitle = Base64.encodeToString(record.animeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        return listOf(record.numericFileId, record.animeId, record.episodeId, encodedEpisodeTitle, record.originalExtension, record.fileSize, encodedAnimeTitle).joinToString("|")
+    }
+
     private fun removeVaultRecord(fileId: String) = synchronized(lock) {
         val bytes = vaultRecords().filterNot { it.numericFileId == fileId }.map { record ->
-            val encodedTitle = Base64.encodeToString(record.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            listOf(record.numericFileId, record.animeId, record.episodeId, encodedTitle, record.originalExtension, record.fileSize).joinToString("|")
+            encodeVaultRecord(record)
         }.joinToString("\n").toByteArray(Charsets.UTF_8)
         prefs.edit().putString("vault_media_records", encrypt(bytes)).commit()
         bytes.fill(0)
@@ -227,12 +284,7 @@ class VaultSecurity(private val context: Context) {
 
     private fun saveVaultRecord(record: VaultMediaRecord) = synchronized(lock) {
         val current = vaultRecords().filterNot { it.episodeId == record.episodeId }
-        val title = Base64.encodeToString(record.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-        val line = listOf(record.numericFileId, record.animeId, record.episodeId, title, record.originalExtension, record.fileSize).joinToString("|")
-        val bytes = (current.map { old ->
-            val oldTitle = Base64.encodeToString(old.episodeTitle.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            listOf(old.numericFileId, old.animeId, old.episodeId, oldTitle, old.originalExtension, old.fileSize).joinToString("|")
-        } + line).joinToString("\n").toByteArray(Charsets.UTF_8)
+        val bytes = (current.map(::encodeVaultRecord) + encodeVaultRecord(record)).joinToString("\n").toByteArray(Charsets.UTF_8)
         prefs.edit().putString("vault_media_records", encrypt(bytes)).commit()
         bytes.fill(0)
     }
@@ -294,6 +346,11 @@ class VaultSecurity(private val context: Context) {
         const val HEADER_BYTES = 4096
         private const val KEY_ALIAS = "animiru_vault_key_v1"
         @Volatile private var sessionUnlocked: Boolean = false
+        @Volatile private var vaultPlayerTransition: Boolean = false
+
+        fun beginVaultPlayerTransition() { vaultPlayerTransition = true }
+        fun shouldKeepSessionForVaultPlayer(): Boolean = vaultPlayerTransition
+        fun clearVaultPlayerTransition() { vaultPlayerTransition = false }
     }
 }
 

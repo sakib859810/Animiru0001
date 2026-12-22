@@ -1,6 +1,8 @@
 package eu.kanade.presentation.more.settings.screen
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -23,11 +25,18 @@ import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.TextPreferenceWidget
+import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.authenticate
-import eu.kanade.tachiyomi.util.system.AuthenticatorUtil.isAuthenticationSupported
+import eu.kanade.tachiyomi.util.system.toast
+import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.vault.VaultAuditEvent
+import eu.kanade.tachiyomi.util.vault.VaultMediaRecord
 import eu.kanade.tachiyomi.util.vault.VaultSecurity
+import com.hippo.unifile.UniFile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import mihon.app.di.appGraph
 import java.text.DateFormat
 import java.util.Date
 
@@ -44,6 +53,93 @@ internal fun vaultSecurityPreference(): Preference.PreferenceItem.CustomPreferen
     var feedback by remember { mutableStateOf("") }
     var logLines by remember { mutableStateOf<List<VaultAuditEvent>>(emptyList()) }
     var biometric by remember { mutableStateOf(security.biometricEnabled()) }
+
+    var vaultDownloadsOpen by remember { mutableStateOf(false) }
+    var vaultDownloadsUnlocked by remember { mutableStateOf(false) }
+    var vaultDownloadsPin by remember { mutableStateOf("") }
+    var vaultDownloadsError by remember { mutableStateOf("") }
+    var vaultRecords by remember { mutableStateOf<List<VaultMediaRecord>>(emptyList()) }
+    var exportingEpisodeId by remember { mutableStateOf<Long?>(null) }
+    var pendingExport by remember { mutableStateOf<VaultMediaRecord?>(null) }
+
+    fun unlockVaultDownloads() {
+        if (security.unlock(vaultDownloadsPin.toCharArray())) {
+            vaultDownloadsUnlocked = true
+            vaultRecords = security.vaultRecords()
+                .sortedWith(compareBy({ it.animeTitle.lowercase() }, { it.episodeId }))
+            vaultDownloadsPin = ""
+            vaultDownloadsError = ""
+        } else {
+            vaultDownloadsError = "Incorrect PIN. Failed attempt recorded."
+        }
+    }
+
+    fun closeVaultDownloads() {
+        if (exportingEpisodeId != null) return // cannot lock while an export is in flight
+        security.lock()
+        vaultDownloadsUnlocked = false
+        vaultDownloadsOpen = false
+        vaultDownloadsPin = ""
+        vaultDownloadsError = ""
+        vaultRecords = emptyList()
+    }
+
+    fun playRecord(record: VaultMediaRecord) {
+        // Release the session to the player; the player locks the Vault on exit.
+        vaultDownloadsOpen = false
+        vaultDownloadsPin = ""
+        vaultDownloadsError = ""
+        scope.launch {
+            MainActivity.startPlayerActivity(
+                context,
+                record.animeId,
+                record.episodeId,
+                extPlayer = false,
+            )
+        }
+    }
+
+    fun exportRecord(record: VaultMediaRecord) {
+        if (exportingEpisodeId != null) return
+        exportingEpisodeId = record.episodeId
+        vaultDownloadsError = ""
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val downloads = context.appGraph.storageManager.getDownloadsDirectory()
+                        ?: throw IllegalStateException("Downloads directory is unavailable")
+                    val extension = record.originalExtension.ifBlank { "mp4" }
+                    val animePart = record.animeTitle.ifBlank { record.episodeTitle }
+                    val baseName = DiskUtil.buildValidFilename("$animePart - ${record.episodeTitle}")
+                    var attempt = 1
+                    var outcome: UniFile? = null
+                    while (attempt <= 100) {
+                        val name = if (attempt == 1) "$baseName.$extension" else "$baseName ($attempt).$extension"
+                        if (downloads.findFile(name) == null) {
+                            outcome = downloads.createFile(name)
+                                ?: throw IllegalStateException("Could not create a unique export file")
+                            break
+                        }
+                        attempt++
+                    }
+                    val outFile = outcome ?: error("Could not allocate a unique export file name")
+                    outFile.openOutputStream().use { stream ->
+                        try {
+                            security.exportVaultMedia(record, stream)
+                        } catch (exportError: Exception) {
+                            runCatching { outFile.delete() }
+                            throw exportError
+                        }
+                    }
+                }
+                pendingExport = record
+            } catch (e: Exception) {
+                vaultDownloadsError = e.message ?: "Export failed"
+            } finally {
+                exportingEpisodeId = null
+            }
+        }
+    }
 
     return Preference.PreferenceItem.CustomPreference(title = "Privacy Vault") {
         Column(Modifier.fillMaxWidth()) {
@@ -69,6 +165,16 @@ internal fun vaultSecurityPreference(): Preference.PreferenceItem.CustomPreferen
                 title = "View Vault access log",
                 subtitle = "PIN required to reveal encrypted audit events.",
                 onPreferenceClick = { current = ""; showLog = true; feedback = "" },
+            )
+            TextPreferenceWidget(
+                title = "Vault Downloads",
+                subtitle = "List, play, and decrypt .avlt Vault copies.",
+                onPreferenceClick = {
+                    vaultDownloadsPin = ""
+                    vaultDownloadsError = ""
+                    vaultDownloadsUnlocked = false
+                    vaultDownloadsOpen = true
+                },
             )
             if (security.hasPin()) {
                 TextPreferenceWidget(
@@ -151,6 +257,97 @@ internal fun vaultSecurityPreference(): Preference.PreferenceItem.CustomPreferen
                     confirmButton = { TextButton(onClick = { showLog = false; logLines = emptyList() }) { Text("Close") } },
                 )
             }
+            if (vaultDownloadsOpen) {
+                AlertDialog(
+                    onDismissRequest = { closeVaultDownloads() },
+                    title = { Text("Vault Downloads") },
+                    text = {
+                        if (!vaultDownloadsUnlocked) {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                OutlinedTextField(
+                                    value = vaultDownloadsPin,
+                                    onValueChange = { vaultDownloadsPin = it.filter(Char::isDigit).take(6) },
+                                    label = { Text("Vault PIN") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                                    singleLine = true,
+                                )
+                                TextButton(onClick = { unlockVaultDownloads() }) { Text("Unlock") }
+                                if (vaultDownloadsError.isNotBlank()) Text(vaultDownloadsError)
+                            }
+                        } else {
+                            Column(Modifier.verticalScroll(rememberScrollState())) {
+                                if (vaultRecords.isEmpty()) {
+                                    Text("No Vault videos yet.")
+                                } else {
+                                    vaultRecords.forEach { record ->
+                                        val isExporting = exportingEpisodeId == record.episodeId
+                                        Column(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                        ) {
+                                            Text(
+                                                text = record.episodeTitle,
+                                                maxLines = 1,
+                                                style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                                            )
+                                            Text(
+                                                text = if (record.animeTitle.isBlank()) "Vault copy · ${formatSize(record.fileSize)}" else "${record.animeTitle} · ${formatSize(record.fileSize)}",
+                                                maxLines = 2,
+                                                style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                                            )
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                TextButton(onClick = { playRecord(record) }, enabled = exportingEpisodeId == null) {
+                                                    Text("Play")
+                                                }
+                                                TextButton(onClick = { exportRecord(record) }, enabled = !isExporting) {
+                                                    Text(if (isExporting) "Exporting…" else "Decrypt & Export")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if (vaultDownloadsError.isNotBlank()) Text(vaultDownloadsError)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { closeVaultDownloads() }) { Text("Lock & Close") }
+                    },
+                )
+            }
+            pendingExport?.let { record ->
+                AlertDialog(
+                    onDismissRequest = { pendingExport = null },
+                    title = { Text("Export complete") },
+                    text = { Text("“${record.episodeTitle}” is saved in your Downloads directory as a normal video. Remove the encrypted copy from the Vault?") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            val deleted = runCatching { security.deleteVaultMedia(record) }.getOrDefault(false)
+                            if (deleted) {
+                                vaultRecords = security.vaultRecords()
+                                    .sortedWith(compareBy({ it.animeTitle.lowercase() }, { it.episodeId }))
+                                context.toast("Vault copy deleted")
+                            } else {
+                                context.toast("Could not delete the Vault copy")
+                            }
+                            pendingExport = null
+                        }) { Text("Delete Vault copy") }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingExport = null }) { Text("Keep Vault copy") }
+                    },
+                )
+            }
         }
     }
+}
+
+private fun formatSize(bytes: Long): String {
+    if (bytes < 1024L) return "$bytes B"
+    val kb = bytes / 1024L
+    if (kb < 1024L) return "$kb KB"
+    val mb = kb / 1024L
+    if (mb < 1024L) return "$mb MB"
+    return "${mb / 1024L} GB"
 }

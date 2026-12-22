@@ -12,6 +12,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.net.toUri
+import eu.kanade.tachiyomi.util.vault.LocalVaultStreamServer
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.createSavedStateHandle
@@ -878,9 +880,53 @@ class PlayerViewModel(
         hostList: String,
         hostIndex: Int,
         vidIndex: Int,
+        vaultUrl: String? = null,
     ): Pair<InitResult, Result<Boolean>> {
         val defaultResult = InitResult(currentHosterList, qualityIndex, null)
         if (!needsInit(animeId, initialEpisodeId)) return Pair(defaultResult, Result.success(true))
+
+        // Vault-sealed episode: only metadata is loaded; there is no hoster list.
+        if (vaultUrl != null) {
+            return try {
+                getAnime.await(animeId)?.let { anime ->
+                    val source = sourceManager.getOrStub(anime.source)
+                    val incognito = getIncognitoState.await(anime.source)
+
+                    updateStateData { it.copy(currentAnime = anime, currentSource = source, incognitoMode = incognito) }
+                    updateUiData { it.copy(animeTitle = anime.title) }
+                    episodeId = initialEpisodeId
+
+                    setupTrackers(anime.id)
+                    setupEpisodeList(anime, vaultMode = true)
+
+                    val episode = stateData.value.currentPlaylist.firstOrNull { it.id == episodeId }
+                        ?: throw ExceptionWithStringResource("No episode loaded", AYMR.strings.no_episode_loaded)
+                    setupEpisode(episode)
+
+                    // Vault-sealed episodes never use the hoster/streaming path.
+                    updateStateData { it.copy(isEpisodeOnline = false) }
+
+                    val skipIntroLength = getAnimeSkipIntroLength()
+                    updateCastUiData { it.copy(skipIntroLength = skipIntroLength.toLong()) }
+
+                    val parentTitle = anime.parentId?.let { getAnime.await(it)?.title } ?: ""
+                    setPropertyString("user-data/current-anime/anime-title", anime.title)
+                    setPropertyString("user-data/current-anime/parent-title", parentTitle)
+                    setPropertyInt("user-data/current-anime/intro-length", skipIntroLength)
+                    setPropertyString(
+                        "user-data/current-anime/category",
+                        getCategories.await(anime.id).joinToString { it.name },
+                    )
+
+                    currentHosterList = null
+                    qualityIndex = Pair(-1, -1)
+                    val result = InitResult(hosterList = null, videoIndex = qualityIndex, position = episodePosition)
+                    Pair(result, Result.success(true))
+                } ?: Pair(defaultResult, Result.success(false))
+            } catch (e: Throwable) {
+                Pair(defaultResult, Result.failure(e))
+            }
+        }
 
         return try {
             getAnime.await(animeId)?.let { anime ->
@@ -967,13 +1013,33 @@ class PlayerViewModel(
         updateStateData { it.copy(hasTrackers = tracks.isNotEmpty()) }
     }
 
-    private suspend fun setupEpisodeList(anime: Anime) {
+    private suspend fun setupEpisodeList(anime: Anime, vaultMode: Boolean = false) {
         val episodes = getEpisodesByAnimeId.await(anime.id)
+        val vaultEpisodeIds = if (vaultMode) {
+            VaultSecurity(context).vaultRecords().map { it.episodeId }.toHashSet()
+        } else {
+            emptySet()
+        }
         val sortedEpisodes = episodes
             .sortedWith(getEpisodeSort(anime, sortDescending = false))
             .run {
                 if (basePreferences.downloadedOnly.get()) {
-                    filterDownloaded(anime, downloadCache)
+                    if (vaultMode) {
+                        filter { episode ->
+                            episode.id in vaultEpisodeIds ||
+                                downloadCache.isEpisodeDownloaded(
+                                    episode.name,
+                                    episode.scanlator,
+                                    episode.url,
+                                    // AM (CUSTOM_INFORMATION) -->
+                                    anime.ogTitle,
+                                    // <-- AM (CUSTOM_INFORMATION)
+                                    anime.source,
+                                )
+                        }
+                    } else {
+                        filterDownloaded(anime, downloadCache)
+                    }
                 } else {
                     this
                 }
@@ -997,18 +1063,21 @@ class PlayerViewModel(
                             anime.ogTitle,
                             // <-- AM (CUSTOM_INFORMATION)
                             source,
-                        )
+                        ) &&
+                        it.id !in vaultEpisodeIds
                     ) ||
                 (
                     anime.downloadedFilterRaw == Anime.EPISODE_SHOW_NOT_DOWNLOADED &&
-                        downloadManager.isEpisodeDownloadedOnDisk(
-                            it.name,
-                            it.scanlator,
-                            it.url,
-                            // AM (CUSTOM_INFORMATION) -->
-                            anime.ogTitle,
-                            // <-- AM (CUSTOM_INFORMATION)
-                            source,
+                        (
+                            downloadManager.isEpisodeDownloadedOnDisk(
+                                it.name,
+                                it.scanlator,
+                                it.url,
+                                // AM (CUSTOM_INFORMATION) -->
+                                anime.ogTitle,
+                                // <-- AM (CUSTOM_INFORMATION)
+                                source,
+                            ) || it.id in vaultEpisodeIds
                         )
                     ) ||
                 (
@@ -1502,7 +1571,55 @@ class PlayerViewModel(
         getHosterVideoLinksJob?.cancel()
     }
 
+    private var vaultMode = false
+
+    /**
+     * Plays a Vault-sealed episode through the loopback stream server.
+     *
+     * Clear media bytes are produced in memory by the server; nothing is written to disk.
+     */
+    fun playVaultUrl(vaultUrl: String) {
+        if (!vaultUrl.startsWith("http://127.0.0.1:")) return
+        if (player.isExiting) return
+        vaultMode = true
+
+        updateStateData { it.copy(isStopped = false) }
+
+        if (stateData.value.hasLoadedTracks) {
+            clearTracks()
+        }
+
+        val episode = stateData.value.currentEpisode
+        val resumePosition = episode?.let {
+            val preservePos = playerPreferences.preserveWatchingPosition.get()
+            if (it.seen && !preservePos) 0L else it.lastSecondSeen / 1000L
+        } ?: 0L
+        if (resumePosition > 0L) {
+            mpvCommand("set", "start", resumePosition.toString())
+        }
+
+        val videoOptions = listOf(
+            Pair("sid", "no"),
+            Pair("aid", "no"),
+            Pair("vid", "auto"),
+        )
+            .joinToString(",") { (option, value) -> "$option=\"$value\"" }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            mpvCommand("loadfile", vaultUrl, "replace", "0", videoOptions)
+        }
+        // No hosters to load: the loopback stream is local and cannot fail to
+        // start in a distinguishable way from a slow mpv buffer, so the episode
+        // is treated as ready as soon as mpv is asked to play it.
+        updateUiData { it.copy(isLoadingEpisode = false, isLoadingHosters = false, previousPauseState = null) }
+        unpause()
+        viewModelScope.launch {
+            _eventFlow.emit(Event.UpdateDiscordRPC(false))
+        }
+    }
+
     fun loadHosters(hosterList: List<Hoster>, hosterIndex: Int, videoIndex: Int) {
+        vaultMode = false
         val hasFoundPreferredVideo = AtomicBoolean(false)
 
         updateStateData { it.copy(hosterList = hosterList) }
@@ -2506,6 +2623,14 @@ class PlayerViewModel(
      * Load next or previous episode
      */
     fun nextEpisode(next: Boolean, autoplay: Boolean = false) {
+        if (vaultMode) {
+            val currentIndex = stateData.value.currentPlaylistIndex
+            val newIndex = if (next) currentIndex + 1 else currentIndex - 1
+            if (newIndex !in stateData.value.currentPlaylist.indices) return
+            val episodeId = stateData.value.currentPlaylist.getOrNull(newIndex)?.id ?: return
+            switchToVaultEpisode(episodeId)
+            return
+        }
         val currentIndex = stateData.value.currentPlaylistIndex
         val newIndex = if (next) currentIndex + 1 else currentIndex - 1
 
@@ -2515,6 +2640,45 @@ class PlayerViewModel(
         changeEpisode(episodeId, autoplay)
     }
 
+    private fun switchToVaultEpisode(targetId: Long) {
+        val chosen = stateData.value.currentPlaylist.firstOrNull { it.id == targetId } ?: return
+
+        val security = VaultSecurity(context)
+        if (!security.isUnlocked) return
+        security.vaultRecordForEpisode(targetId) ?: return
+        val url = try {
+            LocalVaultStreamServer.urlForEpisode(context, targetId)
+        } catch (_: Exception) {
+            return
+        }
+
+        hasUpdatedSeen.set(false)
+        pause()
+        clearTracks()
+        updateStateData { it.copy(hosterList = emptyList()) }
+        updateUiData {
+            it.copy(
+                sheetShown = Sheets.None,
+                panelShown = Panels.None,
+                isLoadingEpisode = true,
+                isLoadingHosters = false,
+                previousPauseState = false,
+                hosterExpandedList = emptyList(),
+                selectedHosterVideoIndex = Pair(-1, -1),
+            )
+        }
+        cancelHosterVideoLinksJob()
+        thumbnailTileCache.clear()
+        thumbnailFetchJob?.cancel()
+        lastThumbnailFetch = 0L
+
+        setupEpisode(chosen)
+        episodeId = chosen.id
+        updateStateData { it.copy(isEpisodeOnline = false) }
+        vaultMode = true
+        viewModelScope.launch { playVaultUrl(url) }
+    }
+
     /**
      * Switches to the episode based on [episodeId],
      *
@@ -2522,6 +2686,16 @@ class PlayerViewModel(
      * @param autoPlay whether the episode is switching due to auto play
      */
     fun changeEpisode(episodeId: Long?, autoPlay: Boolean = false) {
+        if (vaultMode && episodeId != null) {
+            val chosen = stateData.value.currentPlaylist.firstOrNull { ep -> ep.id == episodeId }
+            if (chosen != null && VaultSecurity(context).vaultRecordForEpisode(chosen.id) != null) {
+                switchToVaultEpisode(chosen.id)
+                return
+            }
+            // Switching to a non-sealed episode leaves Vault isolation; the session stays
+            // open and is locked on player teardown, so clear vault mode and continue.
+            vaultMode = false
+        }
         hasUpdatedSeen.set(false)
         if (stateData.value.isCasting) {
             castManager.stopRemoteMediaClient()

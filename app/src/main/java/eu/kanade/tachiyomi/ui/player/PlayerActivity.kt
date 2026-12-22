@@ -130,6 +130,10 @@ class PlayerActivity : BaseActivity() {
     // <-- AM (DISCORD_RPC)
 
     private var pipRect: Rect? = null
+
+    // Set while this activity plays a Privacy Vault episode; used to stop stream tokens on teardown.
+    private var currentVaultUrl: String? = null
+
     val isPipSupportedAndEnabled by lazy {
         packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE) &&
             playerPreferences.enablePip.get()
@@ -155,6 +159,7 @@ class PlayerActivity : BaseActivity() {
             hostList: List<Hoster>? = null,
             hostIndex: Int? = null,
             vidIndex: Int? = null,
+            vaultUrl: String? = null,
         ): Intent {
             return Intent(context, PlayerActivity::class.java).apply {
                 putExtra("animeId", animeId)
@@ -162,6 +167,7 @@ class PlayerActivity : BaseActivity() {
                 hostIndex?.let { putExtra("hostIndex", it) }
                 vidIndex?.let { putExtra("vidIndex", it) }
                 hostList?.let { putExtra("hostList", it.serialize()) }
+                vaultUrl?.let { putExtra("vaultUrl", it) }
                 addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
             }
         }
@@ -175,10 +181,24 @@ class PlayerActivity : BaseActivity() {
         val hostList = intent.extras?.getString("hostList") ?: ""
         val hostIndex = intent.extras?.getInt("hostIndex") ?: -1
         val vidIndex = intent.extras?.getInt("vidIndex") ?: -1
+        val vaultUrl = intent.getStringExtra("vaultUrl")
+        currentVaultUrl = vaultUrl
         if (animeId == -1L || episodeId == -1L) {
             finish()
             return
         }
+        if (vaultUrl != null) {
+            val vault = eu.kanade.tachiyomi.util.vault.VaultSecurity(applicationContext)
+            val valid = vault.isUnlocked && vaultUrl.startsWith("http://127.0.0.1:") && vaultUrl.contains("/v/")
+            if (!valid) {
+                eu.kanade.tachiyomi.util.vault.VaultSecurity.clearVaultPlayerTransition()
+                currentVaultUrl = null
+                finish()
+                return
+            }
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+
         NotificationReceiver.dismissNotification(
             this,
             animeId.hashCode(),
@@ -193,7 +213,7 @@ class PlayerActivity : BaseActivity() {
                     playerPreferences.enablePip.get(),
             )
 
-            val initResult = viewModel.init(animeId, episodeId, hostList, hostIndex, vidIndex)
+            val initResult = viewModel.init(animeId, episodeId, hostList, hostIndex, vidIndex, vaultUrl)
             if (!initResult.second.getOrDefault(false)) {
                 val exception = initResult.second.exceptionOrNull() ?: IllegalStateException(
                     "Unknown error",
@@ -206,11 +226,15 @@ class PlayerActivity : BaseActivity() {
             viewModel.updateIsLoadingHosters(false)
 
             lifecycleScope.launch {
-                viewModel.loadHosters(
-                    hosterList = initResult.first.hosterList ?: emptyList(),
-                    hosterIndex = initResult.first.videoIndex.first,
-                    videoIndex = initResult.first.videoIndex.second,
-                )
+                if (vaultUrl != null) {
+                    viewModel.playVaultUrl(vaultUrl)
+                } else {
+                    viewModel.loadHosters(
+                        hosterList = initResult.first.hosterList ?: emptyList(),
+                        hosterIndex = initResult.first.videoIndex.first,
+                        videoIndex = initResult.first.videoIndex.second,
+                    )
+                }
             }
         }
 
@@ -375,6 +399,7 @@ class PlayerActivity : BaseActivity() {
     }
 
     override fun onDestroy() {
+        teardownVaultSession()
         viewModel.player.release()
         viewModel.stopHttpServer()
 
@@ -398,6 +423,7 @@ class PlayerActivity : BaseActivity() {
             super.onPause()
             return
         }
+        teardownVaultSession()
 
         viewModel.saveHistory()
         viewModel.setPlayerExiting(true)
@@ -416,9 +442,17 @@ class PlayerActivity : BaseActivity() {
             viewModel.deletePendingEpisodes()
         } else if (!isInPictureInPictureMode) {
             updateDiscordRPC(exitingPlayer = true)
+            teardownVaultSession()
         }
 
         super.onStop()
+    }
+
+    private fun teardownVaultSession() {
+        if (currentVaultUrl == null) return
+        currentVaultUrl = null
+        eu.kanade.tachiyomi.util.vault.VaultSecurity.clearVaultPlayerTransition()
+        eu.kanade.tachiyomi.util.vault.VaultSecurity(applicationContext).lock()
     }
 
     override fun onUserLeaveHint() {

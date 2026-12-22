@@ -524,6 +524,7 @@ class Downloader(
             animeId = download.anime.id,
             episodeId = download.episode.id,
             episodeTitle = download.episode.name,
+            animeTitle = download.anime.title,
         )
         completedEpisodeDir.listFiles().orEmpty().forEach { it.delete() }
         completedEpisodeDir.delete()

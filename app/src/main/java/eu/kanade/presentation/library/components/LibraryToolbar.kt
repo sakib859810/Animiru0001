@@ -2,12 +2,14 @@ package eu.kanade.presentation.library.components
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +44,7 @@ fun LibraryToolbar(
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomAnime: () -> Unit,
     onSecretUnlock: () -> Unit,
+    onStealthTitleTap: () -> Unit,
     searchQuery: String?,
     onSearchQueryChange: (String?) -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
@@ -62,6 +65,7 @@ fun LibraryToolbar(
         onClickGlobalUpdate = onClickGlobalUpdate,
         onClickOpenRandomAnime = onClickOpenRandomAnime,
         onSecretUnlock = onSecretUnlock,
+        onStealthTitleTap = onStealthTitleTap,
         scrollBehavior = scrollBehavior,
     )
 }
@@ -77,9 +81,15 @@ private fun LibraryRegularToolbar(
     onClickGlobalUpdate: () -> Unit,
     onClickOpenRandomAnime: () -> Unit,
     onSecretUnlock: () -> Unit,
+    onStealthTitleTap: () -> Unit,
     scrollBehavior: TopAppBarScrollBehavior?,
 ) {
     val pillAlpha = if (isSystemInDarkTheme()) 0.12f else 0.08f
+    val tracker = remember { LibraryTitleTapTracker() }
+
+    fun handleTitleTap() {
+        if (tracker.onTap()) onStealthTitleTap()
+    }
     SearchToolbar(
         titleContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -88,7 +98,15 @@ private fun LibraryRegularToolbar(
                     maxLines = 1,
                     modifier = Modifier
                         .weight(1f, false)
-                        .combinedClickable(onClick = {}, onLongClick = onSecretUnlock),
+                        // AY --> Stealth title tap counter: no visual feedback, and the
+                        // existing long-press secret unlock is unchanged.
+                        .combinedClickable(
+                            onClick = ::handleTitleTap,
+                            onLongClick = onSecretUnlock,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ),
+                        // <-- AY
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (title.numberOfAnime != null) {
@@ -168,6 +186,28 @@ private fun LibrarySelectionToolbar(
         isActionMode = true,
         onCancelActionMode = onClickUnselectAll,
     )
+}
+
+/**
+ * Invisible tap counter behind the library title text. Counts rapid taps (each within
+ * 1.5 seconds of the previous tap) and reports once 7 consecutive taps have landed,
+ * resetting the counter either way. Not stateful by design — the counter is mutated,
+ * never rendered, so it cannot flicker or raise the user's suspicion.
+ */
+private class LibraryTitleTapTracker {
+    private var tapCount = 0
+    private var lastTapMs = 0L
+
+    fun onTap(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (nowMs - lastTapMs >= 1500L) tapCount = 0
+        lastTapMs = nowMs
+        tapCount++
+        if (tapCount >= 7) {
+            tapCount = 0
+            return true
+        }
+        return false
+    }
 }
 
 @Immutable

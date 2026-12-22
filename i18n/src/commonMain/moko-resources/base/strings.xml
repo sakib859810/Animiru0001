@@ -783,6 +783,7 @@
     <string name="possible_duplicates_vault_locked_open_label">Unlock Vault to open it</string>
     <string name="possible_duplicates_hidden_in_vault">%1$d hidden in your Vault</string>
     <string name="action_open_existing">Open Existing</string>
+    <string name="vault_locked">Vault locked</string>
     <string name="action_merge_link_source">Merge / Link Source</string>
     <string name="action_keep_separate_anyway">Keep Separate Anyway</string>
     <string name="manga_info_expand">More</string>

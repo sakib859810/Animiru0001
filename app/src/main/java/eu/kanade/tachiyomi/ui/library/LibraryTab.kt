@@ -1,5 +1,6 @@
 package eu.kanade.tachiyomi.ui.library
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.ReportDrawnWhen
 import androidx.compose.foundation.layout.padding
@@ -158,6 +159,21 @@ fun LibraryTab() {
                 onClickOpenRandomAnime = ::openRandomAnime,
                 // <-- AM (TAB_HOLD)
                 onSecretUnlock = { vaultPrompt = true; vaultError = "" },
+                // AY --> Stealth "Library" title taps: 7 rapid taps toggle the Vault.
+                onStealthTitleTap = {
+                    if (vaultSecurity.hasPin()) {
+                        if (vaultSecurity.isUnlocked) {
+                            // Already unlocked: lock immediately (no PIN) and confirm.
+                            vaultSecurity.lock()
+                            Toast.makeText(context, context.stringResource(MR.strings.vault_locked), Toast.LENGTH_SHORT).show()
+                        } else {
+                            // Locked: open the same Vault PIN unlock dialog as the long-press.
+                            vaultPrompt = true
+                            vaultError = ""
+                        }
+                    }
+                },
+                // <-- AY
                 searchQuery = state.searchQuery,
                 onSearchQueryChange = viewModel::search,
                 // For scroll overlay when no tab

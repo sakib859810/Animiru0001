@@ -21,6 +21,7 @@ import eu.kanade.tachiyomi.network.head
 import eu.kanade.tachiyomi.ui.player.controls.components.IndexedSegment
 import eu.kanade.tachiyomi.ui.player.utils.ChapterUtils
 import eu.kanade.tachiyomi.util.lang.Hash.md5
+import eu.kanade.tachiyomi.util.storage.renameOrCopyTo
 import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -631,8 +632,16 @@ class VideoDownloader(
                 {
                     if (it.getReturnCode()?.isValueSuccess() == true) {
                         downloadDir.delete()
-                        videoFile.renameTo("$filename.mkv")
-                        continuation.resume(it)
+                        // The file must be finalized before the episode counts as done.
+                        val finalized = videoFile.exists() && videoFile.length() != 0L &&
+                            renameOrCopyTo(videoFile, "$filename.mkv")
+                        if (finalized) {
+                            continuation.resume(it)
+                        } else {
+                            continuation.resumeWithException(
+                                Exception("Failed to finalize the merged download: $filename.mkv"),
+                            )
+                        }
                     } else {
                         continuation.resumeWithException(
                             Exception(
@@ -649,7 +658,7 @@ class VideoDownloader(
             }
         }
 
-        return videoFile
+        return destDir.findFile("$filename.mkv") ?: videoFile
     }
 
     private fun getFfmpegOptions(

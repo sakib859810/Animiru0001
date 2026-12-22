@@ -36,6 +36,8 @@ import eu.kanade.tachiyomi.ui.main.MainActivity
 import eu.kanade.tachiyomi.ui.player.loader.EpisodeLoader
 import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import eu.kanade.tachiyomi.util.storage.DiskUtil
+import eu.kanade.tachiyomi.util.storage.renameOrCopyTo
+import tachiyomi.core.common.storage.displayablePath
 import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
 import eu.kanade.tachiyomi.util.system.powerManager
@@ -494,7 +496,17 @@ class Downloader(
             // Do after download completes
 
             if (!isDownloadSuccessful(download, tmpDir)) {
+                val reason = "Finalizing did not produce a single completed video"
+                logcat(LogPriority.ERROR) {
+                    "Finalizing ${download.anime.title} - ${download.episode.name}: tmp dir ${tmpDir.displayablePath} contains no single completed video"
+                }
                 download.status = Download.State.ERROR
+                notifier.onError(
+                    reason,
+                    download.episode.name,
+                    download.anime.title,
+                    download.anime.id,
+                )
                 return
             }
 
@@ -503,14 +515,70 @@ class Downloader(
             // <-- AM (CUSTOM_INFORMATION)
             // AY -->
             tmpDir.findFile("${filename}_tmp.mkv")?.delete()
-            tmpDir.renameTo(episodeDirname)
+
+            // A stale empty/0-byte target from an interrupted attempt must not block the final move.
+            // Anything else is user data we must not delete.
+            val existingTarget = animeDir.findFile(episodeDirname)
+            if (existingTarget != null) {
+                val isStaleEmpty = existingTarget.isDirectory && existingTarget.listFiles().orEmpty().isEmpty()
+                val isStaleZeroByte = !existingTarget.isDirectory && existingTarget.length() <= 0L
+                if (isStaleEmpty || isStaleZeroByte) {
+                    existingTarget.delete()
+                } else {
+                    val reason = "Download folder already exists with content"
+                    logcat(LogPriority.ERROR) {
+                        "Finalizing ${download.episode.name}: target already exists with content: ${existingTarget.name}"
+                    }
+                    download.status = Download.State.ERROR
+                    notifier.onError(
+                        reason,
+                        download.episode.name,
+                        download.anime.title,
+                        download.anime.id,
+                    )
+                    return
+                }
+            }
+
+            // Rename fails silently on SAF/SD cards (or throws from the DocumentsProvider);
+            // the copy+delete fallback makes the final move robust.
+            if (!renameOrCopyTo(tmpDir, episodeDirname)) {
+                val reason = "Moving the finished download into place failed"
+                logcat(LogPriority.ERROR) {
+                    "Finalizing ${download.episode.name}: could not move tmp dir ${tmpDir.displayablePath} to ${episodeDirname}"
+                }
+                download.status = Download.State.ERROR
+                notifier.onError(
+                    reason,
+                    download.episode.name,
+                    download.anime.title,
+                    download.anime.id,
+                )
+                return
+            }
             // <-- AY
 
             val completedDir = animeDir.findFile(episodeDirname)
-            val sealed = completedDir != null && sealIfPendingVault(download, completedDir)
-            if (!sealed) cache.addEpisode(episodeDirname, animeDir, download.anime)
+            if (completedDir == null) {
+                val reason = "Download folder is missing after the final move"
+                logcat(LogPriority.ERROR) {
+                    "Finalizing ${download.episode.name}: episode directory ${episodeDirname} is missing after the final move"
+                }
+                download.status = Download.State.ERROR
+                notifier.onError(
+                    reason,
+                    download.episode.name,
+                    download.anime.title,
+                    download.anime.id,
+                )
+                return
+            }
 
-            DiskUtil.createNoMediaFile(tmpDir, context)
+            val sealed = sealIfPendingVault(download, completedDir)
+            if (!sealed) {
+                cache.addEpisode(episodeDirname, animeDir, download.anime)
+                DiskUtil.createNoMediaFile(completedDir, context)
+            }
 
             download.status = Download.State.DOWNLOADED
         } catch (error: Throwable) {
@@ -525,22 +593,68 @@ class Downloader(
     private fun sealIfPendingVault(download: Download, completedEpisodeDir: UniFile): Boolean {
         val vault = VaultSecurity(context.applicationContext)
         if (download.episode.id !in vault.pendingVaultEpisodeIds()) return false
-        val media = if ("video" in completedEpisodeDir.type.orEmpty()) {
-            completedEpisodeDir
-        } else {
-            completedEpisodeDir.listFiles().orEmpty().firstOrNull { "video" in it.type.orEmpty() }
-        } ?: throw IllegalStateException("Completed Vault download has no media file")
-        val path = media.filePath ?: throw IllegalStateException("Cannot access completed download file")
-        vault.sealCompletedMedia(
-            source = File(path),
-            animeId = download.anime.id,
-            episodeId = download.episode.id,
-            episodeTitle = download.episode.name,
-            animeTitle = download.anime.title,
-        )
+
+        val media = pickVaultMedia(completedEpisodeDir)
+            ?: throw IllegalStateException("Completed Vault download has no media file")
+
+        // Vault sealing works on plain files. On SAF/content storage the media may have no
+        // local path, so stage it into a temp local file first and seal the staged copy.
+        val staged = stageMediaForVault(media)
+        try {
+            vault.sealCompletedMedia(
+                source = staged ?: File(media.filePath ?: throw IllegalStateException("Cannot access completed download file")),
+                animeId = download.anime.id,
+                episodeId = download.episode.id,
+                episodeTitle = download.episode.name,
+                animeTitle = download.anime.title,
+            )
+        } finally {
+            staged?.delete()
+        }
+        logcat(LogPriority.INFO) { "Vault-sealed episode ${download.episode.name}" }
         completedEpisodeDir.listFiles().orEmpty().forEach { it.delete() }
-        completedEpisodeDir.delete()
+        if (!completedEpisodeDir.delete()) {
+            logcat(LogPriority.WARN) {
+                "Vault-sealed episode ${download.episode.name}: could not remove the empty episode folder ${completedEpisodeDir.displayablePath}"
+            }
+        }
         return true
+    }
+
+    private fun pickVaultMedia(completedEpisodeDir: UniFile): UniFile? {
+        if ("video" in completedEpisodeDir.type.orEmpty()) return completedEpisodeDir
+        val files = completedEpisodeDir.listFiles().orEmpty().filter { !it.isDirectory && !it.name.isNullOrBlank() }
+        if (files.isEmpty()) return null
+        return files.firstOrNull { "video" in it.type.orEmpty() }
+            ?: files.firstOrNull { it.length() != 0L }
+            ?: files.first()
+    }
+
+    /**
+     * Stages the media for vault sealing when it cannot be sealed directly (SAF/content-backed
+     * files have no meaningful local path). Returns the staged File, or null when [media] is a
+     * local file that can be sealed directly.
+     */
+    private fun stageMediaForVault(media: UniFile): File? {
+        val path = media.filePath
+        if (path != null) {
+            val direct = File(path)
+            if (direct.isFile && direct.length() > 0L) return null
+        }
+        val output = File(context.filesDir, ".vault_staging_${System.currentTimeMillis()}_${media.name ?: "media"}")
+        try {
+            media.openInputStream().use { input ->
+                output.outputStream().use { out -> input.copyTo(out, 256 * 1024) }
+            }
+        } catch (e: Throwable) {
+            runCatching { output.delete() }
+            throw IllegalStateException("Cannot stage Vault media for ${media.displayablePath}", e)
+        }
+        if (output.length() <= 0L) {
+            runCatching { output.delete() }
+            throw IllegalStateException("Cannot stage Vault media for ${media.displayablePath}")
+        }
+        return output
     }
 
     // AY -->
@@ -757,10 +871,18 @@ class Downloader(
                 ffmpegOptions,
                 {
                     if (it.getReturnCode()?.isValueSuccess() == true) {
-                        tmpDir.findFile("$filename.tmp")?.apply {
-                            renameTo("$filename.mkv")
+                        // The file must be finalized before it counts as done: the .tmp must
+                        // exist, be non-empty and be moved to the final name.
+                        val tmpFile = tmpDir.findFile("$filename.tmp")
+                        val renamed = tmpFile != null && tmpFile.exists() && tmpFile.length() != 0L &&
+                            renameOrCopyTo(tmpFile, "$filename.mkv")
+                        if (renamed) {
+                            continuation.resume(it)
+                        } else {
+                            continuation.resumeWithException(
+                                Exception("ffmpeg produced no finalized download: $filename"),
+                            )
                         }
-                        continuation.resume(it)
                     } else {
                         continuation.resumeWithException(Exception("Error in ffmpeg!"))
                     }

@@ -9,6 +9,7 @@ import eu.kanade.tachiyomi.network.HttpException
 import eu.kanade.tachiyomi.network.ProgressListener
 import eu.kanade.tachiyomi.network.awaitSuccess
 import eu.kanade.tachiyomi.network.newCachelessCallWithProgress
+import eu.kanade.tachiyomi.util.storage.renameOrCopyTo
 import eu.kanade.tachiyomi.util.storage.saveTo
 import eu.kanade.tachiyomi.util.storage.size
 import kotlinx.coroutines.coroutineScope
@@ -147,15 +148,25 @@ class HttpDownloader {
                             // Otherwise, start from scratch and overwrite the file.
                             stream = file.openOutputStream(response.code == 206),
                         )
-                        file.renameTo(fileName)
+                        // The stream is flushed and closed in saveTo() above, so the
+                        // partial file can be renamed atomically from here on.
+                        if (!renameOrCopyTo(file, fileName)) {
+                            throw IOException("Failed to finalize ${file.name}")
+                        }
                     }
             } catch (e: HttpException) {
-                if (e.code == 416) {
-                    file.delete()
+                if (e.code == 416 && file.exists() && file.length() != 0L) {
+                    // Range not satisfiable with a non-empty partial file means the file
+                    // already covers the requested range (e.g. a resume that finished
+                    // before the attempt started). Treat it as complete — do NOT delete it.
+                    renameOrCopyTo(file, fileName)
+                    emit(destDir.findFile(fileName) ?: file)
+                    return@flow
                 }
                 throw e
             }
-            emit(file)
+            // Re-resolve the final file: the emitted UniFile must not point at a stale .tmp path.
+            emit(destDir.findFile(fileName) ?: file)
         }
             // Retry up to 5 times with exponential backoff (3, 6, 12, 24 and 48 seconds) on
             // transient failures only: socket timeouts, connection resets or transient HTTP errors.

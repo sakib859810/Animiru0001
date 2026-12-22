@@ -3,7 +3,6 @@ package eu.kanade.tachiyomi.data.download
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.net.wifi.WifiLock
 import android.net.wifi.WifiManager
 import android.os.PowerManager
 import android.os.Bundle
@@ -39,6 +38,8 @@ import eu.kanade.tachiyomi.ui.player.loader.HosterLoader
 import eu.kanade.tachiyomi.util.storage.DiskUtil
 import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import eu.kanade.tachiyomi.util.system.powerManager
+import eu.kanade.tachiyomi.util.system.wifiManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -136,7 +137,7 @@ class Downloader(
     // Partial wake lock + WiFi lock, held while active downloads run so the system does not suspend
     // the app or block WiFi (Doze / battery-optimization protection). Released on stop/pause/clear.
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     /**
      * Whether the downloader is running.
@@ -701,7 +702,7 @@ class Downloader(
             // Retry 3 times, waiting 3, 6 and 12 seconds between attempts.
             .retryWhen { _, attempt ->
                 if (attempt < 3) {
-                    delay((3L shl (attempt - 1)).seconds)
+                    delay((3L shl (attempt.toInt() - 1)).seconds)
                     true
                 } else {
                     false
@@ -1073,8 +1074,8 @@ class Downloader(
     }
 
     private fun acquireDownloadLocks() {
-        val powerManager = context.getSystemService(PowerManager::class.java)
-        val wifiManager = context.getSystemService(WifiManager::class.java)
+        val powerManager = context.powerManager
+        val wifiManager = context.wifiManager
 
         if (wakeLock == null) {
             wakeLock = powerManager.newWakeLock(

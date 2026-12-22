@@ -68,7 +68,7 @@ fun StorageLocationCard(
             try {
                 context.contentResolver.takePersistableUriPermission(uri, flags)
             } catch (e: SecurityException) {
-                logcat(LogPriority.ERROR, e)
+                context.logcat(LogPriority.ERROR, e)
                 context.toast(MR.strings.file_picker_uri_permission_unsupported)
             }
 
@@ -78,13 +78,15 @@ fun StorageLocationCard(
         }
     }
 
-    val displayablePath = remember(storageDir) {
-        if (storageDir == storagePreferences.baseStorageDirectory.defaultValue()) {
+    val rawPath = remember(storageDir) {
+        UniFile.fromUri(context, storageDir.toUri())?.displayablePath
+    }
+    val displayablePath = when {
+        storageDir == storagePreferences.baseStorageDirectory.defaultValue() ->
             stringResource(AMMR.strings.am_pref_download_storage_location_default)
-        } else {
-            UniFile.fromUri(context, storageDir.toUri())?.displayablePath
-                ?: stringResource(MR.strings.invalid_location, storageDir)
-        }
+
+        rawPath != null -> rawPath
+        else -> stringResource(MR.strings.invalid_location, storageDir)
     }
 
     val freeSpace by produceState(initialValue = -1L, storageDir) {

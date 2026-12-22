@@ -163,7 +163,7 @@ class HttpDownloader {
             .retryWhen { cause, attempt ->
                 if (!isTransientFailure(cause)) return@retryWhen false
                 if (attempt > MAX_RETRY_ATTEMPTS) return@retryWhen false
-                delay((3L shl (attempt - 1)).seconds)
+                delay((3L shl (attempt.toInt() - 1)).seconds)
                 true
             }
             .first()

@@ -4,7 +4,11 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.DropdownMenuItem
@@ -33,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.zacsweers.metrox.viewmodel.metroViewModel
 import eu.kanade.presentation.components.AppBar
+import eu.kanade.presentation.util.StorageLocationCard
 import eu.kanade.presentation.components.AppBarActions
 import eu.kanade.presentation.components.DropdownMenu
 import eu.kanade.presentation.components.NestedMenuItem
@@ -224,24 +229,36 @@ fun DownloadQueueScreen() {
             }
         },
     ) { contentPadding ->
-        if (downloadList.isEmpty()) {
-            EmptyScreen(
-                stringRes = MR.strings.information_no_downloads,
-                modifier = Modifier.padding(contentPadding),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(contentPadding),
+        ) {
+            StorageLocationCard(
+                modifier = Modifier
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
             )
-            return@Scaffold
-        }
+            if (downloadList.isEmpty()) {
+                EmptyScreen(
+                    stringRes = MR.strings.information_no_downloads,
+                    modifier = Modifier.weight(1f),
+                )
+                return@Column
+            }
 
-        DownloadQueueList(
-            sections = downloadList,
-            lazyListState = rememberLazyListState(),
-            contentPadding = contentPadding,
-            onReorder = viewModel::reorder,
-            onMove = viewModel::move,
-            onMoveSeries = viewModel::moveSeries,
-            onCancel = { viewModel.cancel(listOf(it)) },
-            onCancelSeries = viewModel::cancelSeries,
-            modifier = Modifier.nestedScroll(nestedScrollConnection),
-        )
+            DownloadQueueList(
+                sections = downloadList,
+                lazyListState = rememberLazyListState(),
+                contentPadding = PaddingValues(0.dp),
+                onReorder = viewModel::reorder,
+                onMove = viewModel::move,
+                onMoveSeries = viewModel::moveSeries,
+                onCancel = { viewModel.cancel(listOf(it)) },
+                onCancelSeries = viewModel::cancelSeries,
+                modifier = Modifier
+                    .weight(1f)
+                    .nestedScroll(nestedScrollConnection),
+            )
+        }
     }
 }

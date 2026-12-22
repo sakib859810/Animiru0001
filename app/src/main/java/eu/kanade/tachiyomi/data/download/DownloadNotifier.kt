@@ -12,6 +12,7 @@ import eu.kanade.tachiyomi.data.download.model.Download
 import eu.kanade.tachiyomi.data.notification.NotificationHandler
 import eu.kanade.tachiyomi.data.notification.NotificationReceiver
 import eu.kanade.tachiyomi.data.notification.Notifications
+import eu.kanade.presentation.util.DownloadSpeedETA
 import eu.kanade.tachiyomi.util.lang.chop
 import eu.kanade.tachiyomi.util.system.cancelNotification
 import eu.kanade.tachiyomi.util.system.notificationBuilder
@@ -19,7 +20,7 @@ import eu.kanade.tachiyomi.util.system.notify
 import tachiyomi.core.common.i18n.stringResource
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
-import tachiyomi.i18n.aniyomi.AYMR
+import eu.kanade.tachiyomi.util.vault.VaultSecurity
 import java.util.regex.Pattern
 import mihon.icons.materialsymbols.R as MaterialSymbolsR
 
@@ -33,6 +34,9 @@ class DownloadNotifier(
     private val context: Context,
     private val preferences: SecurityPreferences,
 ) {
+
+    // Lazily created so a hidden Vault download never flushes episode data to the notification
+    private val vault by lazy { VaultSecurity(context.applicationContext) }
 
     private val progressNotificationBuilder by lazy {
         context.notificationBuilder(Notifications.CHANNEL_DOWNLOADER_PROGRESS) {
@@ -104,16 +108,24 @@ class DownloadNotifier(
             }
 
             // AY -->
+            val speedAndEta = DownloadSpeedETA.format(download.speedFlow.value, download.etaFlow.value)
             val downloadingProgressText = if (download.progress == 0) {
                 context.stringResource(AMMR.strings.am_update_check_notification_download_in_progress)
             } else {
-                context.stringResource(AYMR.strings.episode_downloading_progress, download.progress)
+                val progressText = "${download.progress}%"
+                if (speedAndEta.isNotEmpty()) "$progressText · $speedAndEta" else progressText
             }
             // <-- AY
+
+            // Vault-protected downloads are hidden from the queue; mask the episode info too
+            val isVaultHidden = download.episode.id in vault.pendingVaultEpisodeIds()
 
             if (preferences.hideNotificationContent.get()) {
                 setContentTitle(downloadingProgressText)
                 setContentText(null)
+            } else if (isVaultHidden) {
+                setContentTitle(context.stringResource(AMMR.strings.am_download_notifier_locked_download))
+                setContentText(downloadingProgressText)
             } else {
                 val title = download.anime.title.chop(15)
                 val quotedTitle = Pattern.quote(title)

@@ -204,4 +204,13 @@
     <string name="pref_tracking_sync_enhanced">Sync progress from enhanced trackers</string>
     <string name="pref_smart_sync_tracker">Smart sync seasons</string>
     <string name="pref_smart_sync_tracker_summary">Skip completed items and stop at entry in progress</string>
+
+    <!-- Download Storage Selector -->
+    <string name="am.pref_download_storage_location">Download Storage Location</string>
+    <string name="am.pref_download_storage_location_default">Internal Storage (default)</string>
+    <string name="am.pref_download_storage_location_free_space">Free: %1$s</string>
+    <string name="am.pref_download_storage_location_tap_to_change">Tap to change</string>
+
+    <!-- Download notifications -->
+    <string name="am.download_notifier_locked_download">Locked Download</string>
 </resources>

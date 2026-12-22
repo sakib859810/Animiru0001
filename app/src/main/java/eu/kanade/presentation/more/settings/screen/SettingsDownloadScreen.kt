@@ -25,6 +25,7 @@ import eu.kanade.domain.base.BasePreferences
 import eu.kanade.presentation.category.visualName
 import eu.kanade.presentation.more.settings.Preference
 import eu.kanade.presentation.more.settings.widget.TriStateListDialog
+import eu.kanade.presentation.util.StorageLocationCard
 import eu.kanade.presentation.player.components.OutlinedNumericChooser
 import kotlinx.serialization.Serializable
 import mihon.app.di.appGraph
@@ -87,6 +88,11 @@ data object SettingsDownloadScreen : SearchableSettings {
         // <-- AM
 
         return listOf(
+            Preference.PreferenceItem.CustomPreference(
+                title = stringResource(AMMR.strings.am_pref_download_storage_location),
+            ) {
+                StorageLocationCard()
+            },
             Preference.PreferenceItem.SwitchPreference(
                 preference = downloadPreferences.downloadOnlyOverWifi,
                 title = stringResource(MR.strings.connected_to_wifi),

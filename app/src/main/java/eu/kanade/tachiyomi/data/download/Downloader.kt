@@ -3,6 +3,9 @@ package eu.kanade.tachiyomi.data.download
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiLock
+import android.net.wifi.WifiManager
+import android.os.PowerManager
 import android.os.Bundle
 import androidx.core.net.toUri
 import aniyomi.core.common.torrent.TorrentPreferences
@@ -130,6 +133,11 @@ class Downloader(
     @Volatile
     private var downloaderJob: Job? = null
 
+    // Partial wake lock + WiFi lock, held while active downloads run so the system does not suspend
+    // the app or block WiFi (Doze / battery-optimization protection). Released on stop/pause/clear.
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiLock? = null
+
     /**
      * Whether the downloader is running.
      */
@@ -189,6 +197,7 @@ class Downloader(
      */
     suspend fun clearQueue() = lock.withLock {
         cancelDownloaderJob()
+        releaseDownloadLocks()
 
         internalClearQueue()
         notifier.dismissProgress()
@@ -205,12 +214,14 @@ class Downloader(
         isPaused = false
 
         launchDownloaderJob()
+        acquireDownloadLocks()
 
         return pending.isNotEmpty()
     }
 
     private fun stopLocked(reason: String? = null) {
         cancelDownloaderJob()
+        releaseDownloadLocks()
         queueState.value
             .filter { it.status == Download.State.DOWNLOADING }
             .forEach { it.status = Download.State.ERROR }
@@ -687,10 +698,10 @@ class Downloader(
 
             emit(videoFile)
         }
-            // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
+            // Retry 3 times, waiting 3, 6 and 12 seconds between attempts.
             .retryWhen { _, attempt ->
                 if (attempt < 3) {
-                    delay((2L shl attempt.toInt()).seconds)
+                    delay((3L shl (attempt - 1)).seconds)
                     true
                 } else {
                     false
@@ -1061,6 +1072,32 @@ class Downloader(
         }
     }
 
+    private fun acquireDownloadLocks() {
+        val powerManager = context.getSystemService(PowerManager::class.java)
+        val wifiManager = context.getSystemService(WifiManager::class.java)
+
+        if (wakeLock == null) {
+            wakeLock = powerManager.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                DOWNLOAD_WAKE_LOCK_TAG,
+            )
+        }
+        wakeLock?.let { if (!it.isHeld) it.acquire() }
+
+        if (wifiLock == null) {
+            wifiLock = wifiManager.createWifiLock(
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF,
+                DOWNLOAD_WIFI_LOCK_TAG,
+            )
+        }
+        wifiLock?.let { if (!it.isHeld) it.acquire() }
+    }
+
+    private fun releaseDownloadLocks() {
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wifiLock?.let { if (it.isHeld) it.release() }
+    }
+
     /**
      * Replaces the queue with [transform] applied to the current queue. It runs under the lock, so downloads
      * queued or removed meanwhile aren't lost to a stale copy of the queue.
@@ -1107,6 +1144,8 @@ class Downloader(
     }
 
     companion object {
+        private const val DOWNLOAD_WAKE_LOCK_TAG = "Animiru:Downloader:Wake"
+        private const val DOWNLOAD_WIFI_LOCK_TAG = "Animiru:Downloader:Wifi"
         const val TMP_DIR_SUFFIX = "_tmp"
         const val WARNING_NOTIF_TIMEOUT_MS = 30_000L
         const val EPISODES_PER_SOURCE_QUEUE_WARNING_THRESHOLD = 15

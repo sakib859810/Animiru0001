@@ -25,6 +25,13 @@ import kotlinx.coroutines.launch
 import okhttp3.Headers
 import okhttp3.OkHttpClient
 import okio.Throttler
+import java.io.FileNotFoundException
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.nio.file.FileSystemException
+import javax.net.ssl.SSLException
+import kotlinx.coroutines.CancellationException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
@@ -119,8 +126,14 @@ class HttpDownloader {
 
             val headers = headersBuilder(file)
 
+            // Clone the client with a per-chunk read timeout so a stalled socket is detected
+            // and auto-retried instead of hanging until the call timeout.
+            val downloadClient = client.newBuilder()
+                .readTimeout(READ_TIMEOUT_SECONDS.seconds)
+                .build()
+
             try {
-                client.newCachelessCallWithProgress(
+                downloadClient.newCachelessCallWithProgress(
                     request = GET(url, headers),
                     listener = speedAwareListener,
                     existingSize = file.length(),
@@ -144,14 +157,14 @@ class HttpDownloader {
             }
             emit(file)
         }
-            // Retry 3 times, waiting 2, 4 and 8 seconds between attempts.
-            .retryWhen { _, attempt ->
-                if (attempt < 3) {
-                    delay((2L shl attempt.toInt()).seconds)
-                    true
-                } else {
-                    false
-                }
+            // Retry up to 5 times with exponential backoff (3, 6, 12, 24 and 48 seconds) on
+            // transient failures only: socket timeouts, connection resets or transient HTTP errors.
+            // Resume is automatic: the Range header is recomputed from the partial file size on each attempt.
+            .retryWhen { cause, attempt ->
+                if (!isTransientFailure(cause)) return@retryWhen false
+                if (attempt > MAX_RETRY_ATTEMPTS) return@retryWhen false
+                delay((3L shl (attempt - 1)).seconds)
+                true
             }
             .first()
     }
@@ -240,3 +253,24 @@ class HttpDownloader {
             .joinToString(" ")
     }
 }
+
+private fun isTransientFailure(cause: Throwable): Boolean {
+    if (cause is CancellationException) return false
+    var failure: Throwable? = cause
+    while (failure != null) {
+        when (failure) {
+            is HttpException -> return failure.code in 500..599 || failure.code == 408 || failure.code == 429
+            is SocketTimeoutException -> return true
+            is ConnectException -> return true
+            is SSLException -> return true
+            is FileNotFoundException -> return false
+            is FileSystemException -> return false
+            is IOException -> return true
+        }
+        failure = failure.cause
+    }
+    return false
+}
+
+private const val READ_TIMEOUT_SECONDS = 25L
+private const val MAX_RETRY_ATTEMPTS = 5

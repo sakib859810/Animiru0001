@@ -39,7 +39,9 @@ object StrictDuplicateMatcher {
     )
 
     private val synonymMap: Map<String, List<String>> = synonymGroups
-        .flatMap { group -> group.flatMap { canonical -> group.filter { it != canonical }.map { alias -> canonical to alias } } }
+        .flatMap { group ->
+            group.map { canonical -> canonical to group.filter { it != canonical } }
+        }
         .toMap()
 
     /**

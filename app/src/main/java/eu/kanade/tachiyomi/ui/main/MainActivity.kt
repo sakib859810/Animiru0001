@@ -208,6 +208,7 @@ class MainActivity : BaseActivity() {
         if (::vaultSecurity.isInitialized && !vaultSecurity.isUnlocked) {
             window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         }
+        mpvConfig.copyFiles()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -667,11 +668,7 @@ class MainActivity : BaseActivity() {
     }
     // <-- AY
 
-    // AM -->
-    override fun onResume() {
-        super.onResume()
-        mpvConfig.copyFiles()
-    }
+    // AM --> (merged into the vault onResume above)
     // <-- AM
 
     private fun Intent.isAddExtensionStoreIntent(): Boolean {

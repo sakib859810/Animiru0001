@@ -2632,7 +2632,7 @@ class PlayerViewModel(
             val newIndex = if (next) currentIndex + 1 else currentIndex - 1
             if (newIndex !in stateData.value.currentPlaylist.indices) return
             val episodeId = stateData.value.currentPlaylist.getOrNull(newIndex)?.id ?: return
-            switchToVaultEpisode(episodeId)
+            viewModelScope.launch { switchToVaultEpisode(episodeId) }
             return
         }
         val currentIndex = stateData.value.currentPlaylistIndex
@@ -2644,7 +2644,7 @@ class PlayerViewModel(
         changeEpisode(episodeId, autoplay)
     }
 
-    private fun switchToVaultEpisode(targetId: Long) {
+    private suspend fun switchToVaultEpisode(targetId: Long) {
         val chosen = stateData.value.currentPlaylist.firstOrNull { it.id == targetId } ?: return
 
         val security = VaultSecurity(context)
@@ -2693,7 +2693,7 @@ class PlayerViewModel(
         if (vaultMode && episodeId != null) {
             val chosen = stateData.value.currentPlaylist.firstOrNull { ep -> ep.id == episodeId }
             if (chosen != null && VaultSecurity(context).vaultRecordForEpisode(chosen.id) != null) {
-                switchToVaultEpisode(chosen.id)
+                viewModelScope.launch { switchToVaultEpisode(chosen.id) }
                 return
             }
             // Switching to a non-sealed episode leaves Vault isolation; the session stays

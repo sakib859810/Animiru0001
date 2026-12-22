@@ -63,9 +63,9 @@ jobs:
           prerelease: false
           fail_on_missing_files: true
 
-      # GitHub blob-storage log download is not always reachable, so surface the
-      # compiler/build errors in the step summary instead. This step runs when
-      # anything above failed (including the build itself).
+      # GitHub blob-storage log download is blocked from this network, so surface the
+      # compiler/build errors in the step summary (web UI) AND as check-run annotations
+      # (readable via the GitHub API). This step runs when anything above failed.
       - name: Show build errors
         if: failure()
         shell: bash
@@ -86,6 +86,19 @@ jobs:
             echo ''
             echo 'Full build log remains in the job logs section of this run.'
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -f build.log ]; then
+            count=0
+            while IFS= read -r line; do
+              line="$(echo "$line" | tr -d '\r' | cut -c1-500)"
+              [ -z "$line" ] && continue
+              line="${line//%/%25}"
+              line="${line//,/%2C}"
+              line="${line//:/%3A}"
+              printf '::error title=Gradle::%s\n' "$line"
+              count=$((count + 1))
+              [ "$count" -ge 30 ] && break
+            done < <(grep -E "^e:|FAILURE:|What went wrong:|Location:" build.log | tail -30)
+          fi
 
       - name: Upload build log artifact
         if: failure()

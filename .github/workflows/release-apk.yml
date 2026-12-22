@@ -32,8 +32,15 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
+      # --continue reports errors from every module (not just the first failing one)
+      # and --stacktrace dumps the full stack of the real failure. pipefail preserves
+      # Gradle's non-zero exit code through the tee pipeline.
       - name: Build release APK
-        run: ./gradlew assembleRelease -Pdist=ci
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew assembleRelease -Pdist=ci --continue --stacktrace 2>&1 \
+            | sed -e 's/\x1b\[[0-9;]*m//g' | tee build.log
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -55,3 +62,35 @@ jobs:
           draft: false
           prerelease: false
           fail_on_missing_files: true
+
+      # GitHub blob-storage log download is not always reachable, so surface the
+      # compiler/build errors in the step summary instead. This step runs when
+      # anything above failed (including the build itself).
+      - name: Show build errors
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo '## Gradle build failed'
+            echo ''
+            echo '<details><summary>Last 100 matching error lines from the build log</summary>'
+            echo ''
+            echo '```'
+            if [ -f build.log ]; then
+              grep -E "^e:|FAILURE:|What went wrong:|Location:|error:" build.log | tail -100
+            else
+              echo '(no build.log captured — the build step may have failed before Gradle started)'
+            fi
+            echo '```'
+            echo '</details>'
+            echo ''
+            echo 'Full build log remains in the job logs section of this run.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload build log artifact
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Animiru-build-log-${{ github.run_number }}
+          path: build.log
+          if-no-files-found: warn

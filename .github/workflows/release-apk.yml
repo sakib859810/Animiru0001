@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -32,14 +32,14 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug
+      - name: Build release APK
+        run: ./gradlew assembleRelease -Pdist=ci
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Animiru-debug-${{ github.run_number }}
-          path: app/build/outputs/apk/debug/*.apk
+          name: Animiru-release-${{ github.run_number }}
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
       - name: Attach APK to release
@@ -48,10 +48,10 @@ jobs:
           tag_name: v-custom-latest
           name: v-custom-latest
           body: |
-            Automated debug build of `${{ github.ref_name }}` from commit `${{ github.sha }}`.
+            Automated CI release build of `${{ github.ref_name }}` from commit `${{ github.sha }}`.
 
-            Sideload on Android (enable “Install unknown apps”). Debug-signed build — not for production distribution.
-          files: app/build/outputs/apk/debug/*.apk
+            Builds from the repo’s CI configuration (`-Pdist=ci`), sideload on Android. Debug-signed — not for production distribution.
+          files: app/build/outputs/apk/release/*.apk
           draft: false
           prerelease: false
           fail_on_missing_files: true

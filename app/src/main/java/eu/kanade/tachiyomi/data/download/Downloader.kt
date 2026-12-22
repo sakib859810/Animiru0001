@@ -40,6 +40,7 @@ import eu.kanade.tachiyomi.util.storage.renameOrCopyTo
 import tachiyomi.core.common.storage.displayablePath
 import eu.kanade.tachiyomi.util.storage.toFFmpegString
 import eu.kanade.tachiyomi.util.system.copyToClipboard
+import eu.kanade.tachiyomi.util.system.toast
 import eu.kanade.tachiyomi.util.system.powerManager
 import eu.kanade.tachiyomi.util.system.wifiManager
 import kotlinx.coroutines.CancellationException
@@ -372,27 +373,51 @@ class Downloader(
 
         val source = sourceManager.get(anime.source) as? AnimeHttpSource ?: return false
         val wasEmpty = queueState.value.isEmpty()
+
+        // Active episodes are never queued twice — this is Vault-agnostic: episodes marked
+        // Vault-pending are still active and must not be queued twice.
+        val activeEpisodeIds = queueState.value
+            .filter { it.status == Download.State.QUEUE || it.status == Download.State.DOWNLOADING }
+            .mapTo(HashSet()) { it.episode.id }
+        val queuedSkipped = episodes.filter { it.id in activeEpisodeIds }
+
+        // Stale errored entries for the same episodes are dropped first so a re-download is
+        // queued fresh instead of being silently swallowed by the duplicate check.
+        val targetIds = episodes.mapTo(HashSet()) { it.id }
+        val stale = queueState.value.filter {
+            it.status == Download.State.ERROR && it.episode.id in targetIds
+        }
+        if (stale.isNotEmpty()) {
+            store.removeAll(stale)
+            _queueState.update { queue -> queue - stale.toSet() }
+        }
+
         val episodesToQueue = withContext(Dispatchers.IO) {
             val downloadedEpisodeIds = provider.findDownloadedEpisodeIds(episodes, anime, source)
-            val queuedEpisodeIds = queueState.value.mapTo(HashSet()) { it.episode.id }
             episodes
                 // Filter out those already downloaded.
                 .filter { it.id !in downloadedEpisodeIds }
+                // Filter out those already enqueued or in active download (Vault-agnostic).
+                .filter { it.id !in activeEpisodeIds }
                 .asSequence()
                 // Add episodes to queue from the start.
                 .sortedByDescending { it.sourceOrder }
-                // Filter out those already enqueued.
-                .filter { it.id !in queuedEpisodeIds }
                 // Create a download for each one.
                 .map { Download(source, anime, it, changeDownloader, video) }
                 .toList()
         }
 
+        // One toast for the whole batch, not one per skipped episode
+        if (queuedSkipped.isNotEmpty()) {
+            withContext(Dispatchers.Main) { context.toast(MR.strings.episode_already_in_download_queue) }
+        }
+
         if (episodesToQueue.isNotEmpty()) {
             addAllToQueue(episodesToQueue)
 
-            // Start downloader if needed
-            if (autoStart && wasEmpty) {
+            // Start downloader if needed — including when the queue already existed but the
+            // downloader is stopped (e.g. re-queueing stale errored entries).
+            if (autoStart && (wasEmpty || !isRunning)) {
                 val queuedDownloads = queueState.value.count { it.source !is UnmeteredSource }
                 val maxDownloadsFromSource = queueState.value
                     .groupBy { it.source }
@@ -1141,8 +1166,12 @@ class Downloader(
     private fun addAllToQueue(downloads: List<Download>) {
         _queueState.update { queue ->
             // Callers filter off the queue's thread, so an episode may have been queued in the meantime
+            // Also deduplicate the batch itself, so a double-queued caller can never
+            // enqueue the same episode twice in a row.
             val queuedEpisodeIds = queue.mapTo(HashSet()) { it.episode.id }
-            val toAdd = downloads.filter { it.episode.id !in queuedEpisodeIds }
+            val toAdd = downloads
+                .distinctBy { it.episode.id }
+                .filter { it.episode.id !in queuedEpisodeIds }
             toAdd.forEach { download ->
                 download.status = Download.State.QUEUE
             }

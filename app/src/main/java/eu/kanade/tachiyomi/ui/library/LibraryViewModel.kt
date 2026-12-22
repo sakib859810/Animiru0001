@@ -80,6 +80,7 @@ import tachiyomi.domain.source.service.SourceManager
 import tachiyomi.domain.track.interactor.GetTracks
 import tachiyomi.domain.track.interactor.GetTracksPerAnime
 import tachiyomi.domain.track.model.Track
+import tachiyomi.domain.vault.VaultCategoryVisibility
 import tachiyomi.i18n.MR
 import tachiyomi.i18n.animiru.AMMR
 import tachiyomi.source.local.LocalSource
@@ -226,12 +227,18 @@ class LibraryViewModel(
         libraryPreferences.groupLibraryBy.changes(),
         getVisibleCategories.subscribe(),
         // <-- AM (GROUPING)
+        // AY -->
+        VaultCategoryVisibility.state,
+        // <-- AY
     ) {
             library,
             (searchQuery, selection, dialog),
             (activeCategoryIndex, display, hasActiveFilters),
             groupType,
             categories,
+            // AY -->
+            _,
+            // <-- AY
         ->
         State(
             isLoading = library == null,
@@ -819,6 +826,20 @@ class LibraryViewModel(
         val lastIndex = state.value.displayedCategories.lastIndex.coerceAtLeast(0)
         libraryPreferences.lastUsedCategory.set(index.coerceIn(0, lastIndex))
     }
+
+    // AY -->
+    /**
+     * Forces the Library category tabs/state to refresh synchronously after a Vault unlock,
+     * and lands the user inside the first unlocked Vault category.
+     */
+    fun refreshAfterVaultUnlock(protectedCategoryIds: Set<Long>) {
+        // Re-emit VaultCategoryVisibility synchronously so the Library re-renders (including
+        // the category tab list and the items inside the freshly unlocked tabs) immediately.
+        VaultCategoryVisibility.setProtectedIds(protectedCategoryIds)
+        val index = state.value.displayedCategories.indexOfFirst { it.id in protectedCategoryIds }
+        if (index >= 0) updateActiveCategoryIndex(index)
+    }
+    // <-- AY
 
     fun openChangeCategoryDialog() {
         viewModelScope.launch {

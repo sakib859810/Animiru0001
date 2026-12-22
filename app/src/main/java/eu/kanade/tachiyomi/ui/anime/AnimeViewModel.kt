@@ -1126,11 +1126,21 @@ class AnimeViewModel(
     }
 
     private fun enqueueDownload(episodes: List<Episode>, startNow: Boolean, video: Video?, isVaultTarget: Boolean) {
-        val startNowId = if (startNow) episodes.singleOrNull()?.id ?: return else null
         val anime = successState?.anime ?: return
+        // Episode-level dedup: episodes already queued/downloading/paused are skipped and
+        // reported once — Vault-agnostic, vault-protected episodes are never filtered here.
+        val activeEpisodeIds = downloadManager.getQueuedDownloadsByEpisodeId().values
+            .filter { it.status == Download.State.QUEUE || it.status == Download.State.DOWNLOADING }
+            .mapTo(HashSet()) { it.episode.id }
+        val newEpisodes = episodes.filter { it.id !in activeEpisodeIds }
+        if (newEpisodes.size < episodes.size) {
+            context.toast(context.stringResource(MR.strings.episode_already_in_download_queue))
+        }
+        if (newEpisodes.isEmpty()) return
+        val startNowId = if (startNow) newEpisodes.singleOrNull()?.id ?: return else null
         if (isVaultTarget) {
             eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext)
-                .addPendingVaultEpisodeIds(episodes.map { it.id })
+                .addPendingVaultEpisodeIds(newEpisodes.map { it.id })
         }
         viewModelScope.launch {
             // The queueing outlives the screen, the add to library prompt doesn't.
@@ -1138,7 +1148,9 @@ class AnimeViewModel(
                 if (startNowId != null) {
                     downloadManager.startDownloadNow(startNowId)
                 } else {
-                    downloadManager.downloadEpisodes(anime, episodes, true, video = video, isVaultTarget = isVaultTarget)
+                    downloadManager.downloadEpisodes(
+                        anime, newEpisodes, true, video = video, isVaultTarget = isVaultTarget,
+                    )
                 }
             }.join()
             if (startNowId == null) toggleAllSelection(false)

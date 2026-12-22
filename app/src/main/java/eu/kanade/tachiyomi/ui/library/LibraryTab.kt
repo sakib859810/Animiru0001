@@ -89,6 +89,15 @@ fun LibraryTab() {
     var vaultError by remember { mutableStateOf("") }
     val vaultSecurity = remember(context) { eu.kanade.tachiyomi.util.vault.VaultSecurity(context.applicationContext) }
 
+    // After a successful unlock: force the Library to refresh (unlocked Vault tabs/items
+    // appear immediately) and land inside the first unlocked Vault category.
+    fun onVaultUnlocked() {
+        vaultPrompt = false
+        vaultPin = ""
+        vaultError = ""
+        viewModel.refreshAfterVaultUnlock(vaultSecurity.protectedCategoryIds())
+    }
+
     // AM (GROUPING) -->
     val onClickRefresh: suspend (Category?) -> Boolean = { category ->
         val started = LibraryUpdateWorker.startNow(
@@ -360,7 +369,7 @@ fun LibraryTab() {
                 TextButton(onClick = {
                     if (vaultSecurity.unlock(vaultPin.toCharArray())) {
                         (context as? android.app.Activity)?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                        vaultPrompt = false; vaultPin = ""; vaultError = ""
+                        onVaultUnlocked()
                     } else vaultError = "Incorrect PIN."
                 }) { Text("Unlock") }
             },
@@ -371,7 +380,7 @@ fun LibraryTab() {
                         if (vaultSecurity.biometricEnabled() && activity != null && activity.authenticate("Unlock Privacy Vault")) {
                             vaultSecurity.unlockWithBiometric()
                             activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
-                            vaultPrompt = false
+                            onVaultUnlocked()
                         }
                     }
                 }, enabled = vaultSecurity.biometricEnabled()) { Text("Biometric") }

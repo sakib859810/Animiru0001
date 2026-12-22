@@ -112,6 +112,13 @@ fun LibraryContent(
             )
         }
 
+        // VM-driven page changes (e.g. Vault unlock auto-select) scroll the pager
+        LaunchedEffect(currentPage) {
+            if (currentPage != pagerState.currentPage) {
+                pagerState.scrollToPage(currentPage.coerceIn(0, (categories.size - 1).coerceAtLeast(0)))
+            }
+        }
+
         LaunchedEffect(pagerState.currentPage) {
             onChangeCurrentPage(pagerState.currentPage)
         }

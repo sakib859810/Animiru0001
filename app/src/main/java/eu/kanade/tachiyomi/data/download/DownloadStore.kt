@@ -100,7 +100,11 @@ class DownloadStore(
         val downloads = mutableListOf<Download>()
         if (objs.isNotEmpty()) {
             val cachedAnime = mutableMapOf<Long, Anime?>()
+            // Episode ids are unique in the store by key, but the list is defensive-deduped
+            // anyway so a stale or corrupted entry can never queue the same episode twice.
+            val seenEpisodeIds = mutableSetOf<Long>()
             for ((animeId, episodeId) in objs) {
+                if (!seenEpisodeIds.add(episodeId)) continue
                 val anime = cachedAnime.getOrPut(animeId) {
                     getAnime.await(animeId)
                 } ?: continue
